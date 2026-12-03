@@ -77,7 +77,7 @@ MainFrame::MainFrame() : wxFrame(nullptr, wxID_ANY, APP_NAME, wxDefaultPosition,
     sizer->Add(buttons, 0, wxALL, 6);
     panel->SetSizer(sizer);
 
-    CreateStatusBar(2);
+    CreateReadableStatusBar(this, 2);
     int widths[] = {-2, -3};
     GetStatusBar()->SetStatusWidths(2, widths);
     BuildMenu();

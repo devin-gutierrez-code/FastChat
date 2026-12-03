@@ -214,3 +214,75 @@ std::string ModelDisplayName(const std::string& providerId, const std::string& m
     if (AppProviderCache().FindModel(providerId, modelId, info) && !info.name.empty()) return info.name;
     return modelId;
 }
+
+#ifdef __WXOSX__
+namespace {
+
+// A status bar whose fields are texts, which VoiceOver reads, laid over the
+// fields wxWidgets would have drawn. Not ellipsized: VoiceOver reads a
+// field's whole text even when it is cut off on the screen.
+class ReadableStatusBar : public wxStatusBar {
+public:
+    explicit ReadableStatusBar(wxFrame* frame) : wxStatusBar(frame, wxID_ANY, wxSTB_DEFAULT_STYLE & ~wxSTB_ELLIPSIZE_END) {
+        // The texts show the fields; the bar itself draws only its background.
+        Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
+            wxPaintDC dc(this);
+            dc.SetBackground(wxBrush(GetBackgroundColour()));
+            dc.Clear();
+        });
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+            Layout();
+            e.Skip();
+        });
+    }
+
+    void SetFieldsCount(int number = 1, const int* widths = nullptr) override {
+        wxStatusBar::SetFieldsCount(number, widths);
+        while (static_cast<int>(m_texts.size()) > number) {
+            m_texts.back()->Destroy();
+            m_texts.pop_back();
+        }
+        while (static_cast<int>(m_texts.size()) < number) {
+            m_texts.push_back(new wxStaticText(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxST_NO_AUTORESIZE));
+        }
+        Layout();
+    }
+
+    void SetStatusWidths(int n, const int widths[]) override {
+        wxStatusBar::SetStatusWidths(n, widths);
+        Layout();
+    }
+
+    bool Layout() override {
+        for (size_t i = 0; i < m_texts.size(); i++) {
+            wxRect r;
+            if (!GetFieldRect(static_cast<int>(i), r)) continue;
+            int h = m_texts[i]->GetBestSize().y;
+            m_texts[i]->SetSize(r.x + 2, r.y + std::max(0, (r.height - h) / 2), std::max(0, r.width - 4), h);
+        }
+        return true;
+    }
+
+protected:
+    void DoUpdateStatusText(int number) override {
+        if (number < 0 || number >= static_cast<int>(m_texts.size())) return;
+        wxString text = GetStatusText(number);
+        if (m_texts[number]->GetLabel() != text) m_texts[number]->SetLabel(text);
+    }
+
+private:
+    std::vector<wxStaticText*> m_texts;
+};
+
+}  // namespace
+#endif
+
+void CreateReadableStatusBar(wxFrame* frame, int fields) {
+#ifdef __WXOSX__
+    auto* bar = new ReadableStatusBar(frame);
+    bar->SetFieldsCount(fields);
+    frame->SetStatusBar(bar);
+#else
+    frame->CreateStatusBar(fields);
+#endif
+}

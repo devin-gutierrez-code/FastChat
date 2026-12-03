@@ -147,7 +147,7 @@ ConversationFrame::ConversationFrame(MainFrame* main, const Conversation& conver
     sizer->Add(buttons, 0, wxALL, 6);
     m_panel->SetSizer(sizer);
 
-    CreateStatusBar(5);
+    CreateReadableStatusBar(this, 5);
     int widths[] = {-3, -3, -3, -4, -2};
     GetStatusBar()->SetStatusWidths(5, widths);
 

@@ -62,6 +62,12 @@ void LinkLabel(wxStaticText* text, wxWindow* control);
 void LinkMnemonicLabels(wxWindow* root);
 wxBoxSizer* LabeledRow(wxWindow* parent, const wxString& label, wxWindow* control, int proportion = 1);
 
+// Gives `frame` a status bar of `fields` fields. On the Mac wxWidgets draws its
+// status bar, which VoiceOver cannot see; there each field is a text VoiceOver
+// reads (with VO and the arrow keys, at the bottom of the window). Elsewhere
+// the usual status bar, which screen readers read already.
+void CreateReadableStatusBar(wxFrame* frame, int fields);
+
 // A three-way choice for per-conversation overrides: "Default (on)", "On", "Off".
 wxChoice* MakeTriChoice(wxWindow* parent, bool globalValue);
 void SetTriChoice(wxChoice* choice, const std::optional<bool>& value);

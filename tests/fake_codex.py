@@ -53,6 +53,9 @@ while request := read():
         reply(request, {"data": [{"items": [
             {"type": "userMessage", "content": [{"type": "text", "text": "Earlier question"}]},
             {"type": "agentMessage", "text": "Earlier answer"}]}]})
+    elif method == "project/list":
+        reply(request, {"data": [{"roots": [{"path": os.path.abspath("saved-workspace")},
+                                          {"path": os.path.abspath("other-workspace")}]}]})
     elif method == "thread/list":
         assert params["currentAccountOnly"]
         if "cwd" in params:

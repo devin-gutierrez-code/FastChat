@@ -708,6 +708,9 @@ static void TestCodex(const std::string& root) {
         const std::string preview = PreviewCodexSession(codex, root, "earlier-thread", error);
         CHECK(error.empty() && preview == "You\nEarlier question\n\nCodex\nEarlier answer");
         sessions = ListCodexSessions(codex, root, false, error);
+        auto workspaces = ListCodexWorkspaces(codex, error);
+        CHECK(error.empty() && workspaces.size() == 2);
+        CHECK(workspaces.size() == 2 && workspaces.front().find("saved-workspace") != std::string::npos);
         CHECK(error.empty() && sessions.size() == 2 && sessions[0].first == "earlier-thread");
         CHECK(sessions.size() == 2 && sessions[1].second.find("other-workspace") != std::string::npos);
 

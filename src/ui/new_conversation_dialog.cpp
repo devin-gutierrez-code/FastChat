@@ -68,8 +68,22 @@ public:
     CodexWorkspaceDialog(wxWindow* parent, ProviderConfig provider, const std::string& folder, bool allowReadOnly)
         : wxDialog(parent, wxID_ANY, "Codex workspace"), m_provider(std::move(provider)) {
         auto* layout = new wxBoxSizer(wxVERTICAL);
+        m_workspaces = new wxChoice(this, wxID_ANY, wxDefaultPosition, FromDIP(wxSize(400, -1)));
+        m_workspaces->Append("Loading workspaces...");
+        m_workspaces->SetSelection(0);
+        m_workspaces->Disable();
+        layout->Add(LabeledRow(this, "&Existing workspace:", m_workspaces), 0, wxEXPAND | wxALL, 8);
         m_folder = new wxTextCtrl(this, wxID_ANY, U(folder));
         layout->Add(LabeledRow(this, "&Workspace folder:", m_folder), 0, wxEXPAND | wxALL, 8);
+        m_workspaces->Bind(wxEVT_CHOICE, [this](wxCommandEvent& event) {
+            const int selected = event.GetSelection();
+            if (selected > 0) m_folder->SetValue(U(m_workspacePaths[selected - 1]));
+            else m_folder->SetFocus();
+        });
+        m_folder->Bind(wxEVT_TEXT, [this](wxCommandEvent& event) {
+            if (m_workspaces->IsEnabled()) SelectCurrentWorkspace();
+            event.Skip();
+        });
         auto* browse = new wxButton(this, wxID_ANY, "&Browse...");
         layout->Add(browse, 0, wxLEFT | wxBOTTOM, 8);
         browse->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -104,6 +118,7 @@ public:
         m_continue->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ChooseSession(); });
         SetSizerAndFit(layout);
         m_folder->SetFocus();
+        LoadWorkspaces();
     }
 
     std::string Folder() const {
@@ -112,6 +127,38 @@ public:
     const std::string& Session() const { return m_session; }
 
 private:
+    void SelectCurrentWorkspace() {
+        const wxFileName current = wxFileName::DirName(U(Folder()));
+        m_workspaces->SetSelection(0);
+        for (size_t i = 0; i < m_workspacePaths.size(); ++i) {
+            if (current.SameAs(wxFileName::DirName(U(m_workspacePaths[i])))) {
+                m_workspaces->SetSelection(static_cast<int>(i + 1));
+                break;
+            }
+        }
+    }
+
+    void LoadWorkspaces() {
+        using Result = std::pair<std::vector<std::string>, std::string>;
+        RunInBackground<Result>(this, [provider = m_provider]() {
+            Result result;
+            result.first = ListCodexWorkspaces(provider, result.second);
+            return result;
+        }, [this](Result result) {
+            m_workspacePaths = std::move(result.first);
+            m_workspaces->Clear();
+            if (m_workspacePaths.empty()) {
+                m_workspaces->Append(result.second.empty() ? "No saved workspaces" : "Could not load workspaces");
+                m_workspaces->SetSelection(0);
+                return;
+            }
+            m_workspaces->Append("Enter or browse for a folder");
+            for (const auto& path : m_workspacePaths) m_workspaces->Append(U(path));
+            SelectCurrentWorkspace();
+            m_workspaces->Enable();
+        });
+    }
+
 #ifdef _WIN32
     void CheckSandbox(bool setup) {
         std::string folder = Folder();
@@ -186,6 +233,8 @@ private:
     }
 
     ProviderConfig m_provider;
+    wxChoice* m_workspaces;
+    std::vector<std::string> m_workspacePaths;
     wxTextCtrl* m_folder;
     wxCheckBox* m_all;
     wxButton* m_continue;

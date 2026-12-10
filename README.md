@@ -27,8 +27,9 @@ see the approval and reasoning settings available for the selected provider.
 ### Codex
 
 - Choose Codex in **New conversation** and press **OK**. **Codex workspace** opens
-  with the folder you entered. You can keep it, browse to another folder, or
-  enter a new path and confirm its creation.
+  with the folder you entered. Selecting an **Existing workspace** fills in
+  its path. You can also browse to another folder or enter a new path and
+  confirm its creation.
 - Choose **Start a new session** or **Continue an existing session**. Search by
   title or folder and preview the last few messages before continuing. The picker starts with sessions
   from your workspace and can include sessions from other workspaces. Continuing

@@ -104,6 +104,7 @@ struct AccountInfo {
 // Local Codex sessions that can supply history for a new FastChat conversation.
 std::vector<std::pair<std::string, std::string>> ListCodexSessions(
     const ProviderConfig& config, const std::string& folder, bool workspaceOnly, std::string& error);
+std::vector<std::string> ListCodexWorkspaces(const ProviderConfig& config, std::string& error);
 struct CodexSandboxReport {
     std::string details;
     bool needsSetup = false;

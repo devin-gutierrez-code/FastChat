@@ -816,21 +816,74 @@ CodexSandboxReport CheckCodexSandbox(const ProviderConfig& config, const std::st
     return report;
 }
 
+namespace {
+
+json CodexSessionListParams(const std::string& folder, bool workspaceOnly) {
+    json params = {{"currentAccountOnly", true}, {"sortKey", "updated_at"},
+                   {"limit", 50}, {"sourceKinds", {"cli", "vscode", "exec", "appServer", "unknown"}}};
+    if (workspaceOnly) params["cwd"] = folder;
+    return params;
+}
+
+template <typename Visit>
+bool VisitCodexPages(ChildProcess& server, int& requestId, const char* method, json params,
+                     std::string& error, Visit visit) {
+    std::set<std::string> cursors;
+    for (;;) {
+        const json page = StartupRequest(server, requestId++, method, params, nullptr, error);
+        if (!error.empty()) return false;
+        for (const auto& entry : page.value("data", json::array())) visit(entry);
+        std::string cursor = Str(page, "nextCursor");
+        if (cursor.empty()) return true;
+        if (!cursors.insert(cursor).second) {
+            error = "Codex returned the same page twice.";
+            return false;
+        }
+        params["cursor"] = std::move(cursor);
+    }
+}
+
+}  // namespace
+
+std::vector<std::string> ListCodexWorkspaces(const ProviderConfig& config, std::string& error) {
+    ChildProcess server;
+    if (!OpenServer(server, config, {}, nullptr, error)) return {};
+    int requestId = 2;
+    std::vector<std::string> paths;
+    std::set<std::string> seen;
+    auto add = [&](const std::string& path) {
+        if (path.empty()) return;
+        auto normalized = PathFromUtf8(path).lexically_normal();
+        if (!normalized.is_absolute()) return;
+        auto key = PathToUtf8(normalized.make_preferred());
+#ifdef _WIN32
+        key = ToLower(key);
+#endif
+        if (seen.insert(key).second) paths.push_back(path);
+    };
+    std::string projectError;
+    // Older App Servers may only know about workspaces through saved sessions.
+    VisitCodexPages(server, requestId, "project/list", {{"limit", 50}}, projectError, [&](const json& project) {
+        for (const auto& root : project.value("roots", json::array())) add(Str(root, "path"));
+    });
+    if (!VisitCodexPages(server, requestId, "thread/list", CodexSessionListParams({}, false), error,
+                        [&](const json& thread) { add(Str(thread, "cwd")); }) && !paths.empty()) {
+        error.clear();
+    }
+    return paths;
+}
+
 std::vector<std::pair<std::string, std::string>> ListCodexSessions(
     const ProviderConfig& config, const std::string& folder, bool workspaceOnly, std::string& error) {
     ChildProcess server;
     if (!OpenServer(server, config, folder, nullptr, error)) return {};
-    json params = {{"currentAccountOnly", true}, {"sortKey", "updated_at"},
-                   {"limit", 50}, {"sourceKinds", {"cli", "vscode", "exec", "appServer", "unknown"}}};
-    if (workspaceOnly) params["cwd"] = folder;
+    int requestId = 2;
     std::vector<std::pair<std::string, std::string>> result;
-    std::set<std::string> ids, cursors;
-    for (int requestId = 2;; ++requestId) {
-        const json sessions = StartupRequest(server, requestId, "thread/list", params, nullptr, error);
-        if (!error.empty()) return {};
-        for (const auto& thread : sessions.value("data", json::array())) {
+    std::set<std::string> ids;
+    if (!VisitCodexPages(server, requestId, "thread/list", CodexSessionListParams(folder, workspaceOnly), error,
+        [&](const json& thread) {
             std::string id = Str(thread, "id");
-            if (id.empty() || !ids.insert(id).second) continue;
+            if (id.empty() || !ids.insert(id).second) return;
             std::string name = Str(thread, "name");
             if (name.empty()) name = OneLine(Str(thread, "preview"), 120);
             if (name.empty()) name = "Untitled Codex session";
@@ -839,15 +892,7 @@ std::vector<std::pair<std::string, std::string>> ListCodexSessions(
             if (thread.contains("updatedAt") && thread["updatedAt"].is_number_integer())
                 name += " (" + FormatLocalTime(thread["updatedAt"].get<int64_t>()) + ")";
             result.emplace_back(std::move(id), std::move(name));
-        }
-        std::string cursor = Str(sessions, "nextCursor");
-        if (cursor.empty()) break;
-        if (!cursors.insert(cursor).second) {
-            error = "Codex returned the same session page twice.";
-            return {};
-        }
-        params["cursor"] = std::move(cursor);
-    }
+        })) return {};
     return result;
 }
 

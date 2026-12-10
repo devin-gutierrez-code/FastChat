@@ -1324,12 +1324,18 @@ void ConversationFrame::OnApprovePlan(const std::string& plan, std::function<voi
     ProviderConfig provider;
     std::string model, error;
     wxString asker = ResolveModel(provider, model, error) && !provider.name.empty() ? U(provider.name) : wxString("The model");
-    PlanDecision decision = AskPlanApproval(this, asker, plan);
+    PlanDecision decision = AskPlanApproval(this, asker, plan, provider.kind == "codex");
     SetStatus(decision.start ? "Starting on the plan" : "Keeping on planning");
     answer(decision);
 }
 
 void ConversationFrame::OnAgentModeChanged(const std::string& mode) {
+    ProviderConfig provider;
+    std::string model, error;
+    if (ResolveModel(provider, model, error) && provider.kind == "codex") {
+        SetPermission(mode);
+        return;
+    }
     if (mode == m_conv.settings.agentMode) return;
     m_conv.settings.agentMode = mode;
     SaveConversation();
@@ -1945,8 +1951,9 @@ wxString ConversationFrame::PermissionName(const std::string& key) const {
     std::string model, error;
     if (m_conv.type == ConversationType::Code && ResolveModel(provider, model, error) && provider.kind == "codex") {
         if (key == "ask") return "Ask for additional access";
-        if (key == "auto") return "Stay in the workspace sandbox";
+        if (key == "auto") return "Run in workspace, ask for extra access";
         if (key == "deny") return "Read-only sandbox";
+        if (key == "plan") return "Plan first (read-only)";
     }
     bool computer = m_conv.type == ConversationType::Computer;
     if (key == "ask") return computer ? "Ask before each action" : "Ask each time";
@@ -1973,6 +1980,10 @@ std::vector<std::pair<std::string, wxString>> ConversationFrame::PermissionChoic
     }
     choices.emplace_back("", "&Default (" + PermissionName(global) + ")");
     for (const char* key : {"ask", "auto", "deny"}) choices.emplace_back(key, PermissionName(key));
+    ProviderConfig provider;
+    std::string model, error;
+    if (m_conv.type == ConversationType::Code && ResolveModel(provider, model, error) && provider.kind == "codex")
+        choices.emplace_back("plan", PermissionName("plan"));
     return choices;
 }
 
@@ -2074,6 +2085,8 @@ void ConversationFrame::ShowInfo() {
         ModelInfo info;
         AppProviderCache().FindModel(provider.id, model, info);
         t += "\nModel: " + DescribeModel(info) + "\nModel ID: " + model + "\nProvider: " + provider.name + "\n";
+        if (provider.kind == "codex" && !m_conv.settings.codexSourceThread.empty())
+            t += "Continued from Codex session: " + m_conv.settings.codexSourceThread + "\n";
         if (info.maxOutput) t += "Longest response: " + FormatThousands(info.maxOutput) + " tokens\n";
     } else {
         t += "\n" + error + "\n";

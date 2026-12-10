@@ -270,9 +270,26 @@ void ChatRunner::RunAgentTurn(ChatTurn turn, Provider& provider) {
     for (;;) {
         result = provider.RunAgent(agent, callbacks, &m_cancel);
         if (!result.ok || result.cancelled || m_cancel) break;
+        PlanDecision plan;
+        if (agent.approval == "plan" && !result.proposedPlan.empty()) {
+            plan = AskPlan(result.proposedPlan);
+            if (m_cancel) break;
+        }
         std::vector<Message> queued = TakeQueued();
+        if (plan.start || !plan.feedback.empty()) {
+            Message decision;
+            decision.role = Role::User;
+            decision.content = plan.start ? "Implement the approved plan." : plan.feedback;
+            if (plan.start) {
+                agent.approval = "ask";
+                callbacks.onModeChanged("ask");
+            }
+            callbacks.onMessage(decision);
+            queued.insert(queued.begin(), std::move(decision));
+        }
         if (queued.empty()) break;
-        for (auto& m : queued) callbacks.onQueuedDelivered(m);
+        const size_t firstQueued = plan.start || !plan.feedback.empty() ? 1 : 0;
+        for (size_t i = firstQueued; i < queued.size(); ++i) callbacks.onQueuedDelivered(queued[i]);
         for (const char* kind : {"claude_code", "codex", "freebuff"}) {
             if (auto pd = result.providerData.find(kind); pd != result.providerData.end() && pd->is_object()) {
                 for (const char* key : {"session_id", "thread_id"}) {

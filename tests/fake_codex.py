@@ -18,6 +18,9 @@ def read():
     return json.loads(line) if line else None
 
 
+if sys.argv[1:] == ["--version"]:
+    print("codex-cli test")
+    sys.exit(0)
 assert sys.argv[1:] == ["app-server"], sys.argv
 thread_id = "thread-1"
 number = 0
@@ -37,8 +40,19 @@ while request := read():
         pass
     elif method == "account/read":
         reply(request, {"account": {"type": "chatgpt", "planType": "plus"}})
+    elif method == "windowsSandbox/readiness":
+        reply(request, {"status": "updateRequired"})
+    elif method == "windowsSandbox/setupStart":
+        assert params["mode"] == "elevated" and os.path.isabs(params["cwd"])
+        reply(request, {"started": True})
+        send({"method": "windowsSandbox/setupCompleted", "params": {"mode": "elevated", "success": True}})
     elif method == "account/rateLimits/read":
         reply(request, {"rateLimits": limits, "rateLimitsByLimitId": {"codex": limits}})
+    elif method == "thread/turns/list":
+        assert params["threadId"] == "earlier-thread" and params["itemsView"] == "full"
+        reply(request, {"data": [{"items": [
+            {"type": "userMessage", "content": [{"type": "text", "text": "Earlier question"}]},
+            {"type": "agentMessage", "text": "Earlier answer"}]}]})
     elif method == "thread/list":
         assert params["currentAccountOnly"]
         if "cwd" in params:
@@ -58,7 +72,7 @@ while request := read():
             thread_id = "forked-thread"
         else:
             thread_id = params.get("threadId", thread_id)
-        reply(request, {"thread": {"id": thread_id}})
+        reply(request, {"thread": {"id": thread_id}, "model": "test-model"})
     elif method == "turn/start":
         assert params["threadId"] == thread_id
         number += 1
@@ -115,6 +129,30 @@ while request := read():
             event("item/completed", item=item)
 
         text = "All done."
+        if "draft a plan" in prompt:
+            assert sandbox["type"] == "readOnly"
+            assert params["approvalPolicy"] == "never"
+            assert params["collaborationMode"]["mode"] == "plan"
+            event("item/completed", item={"id": "plan", "type": "plan", "text": "1. Inspect the workspace."})
+        if "Implement the approved plan." in prompt:
+            assert sandbox["type"] == "workspaceWrite"
+            assert params["approvalPolicy"] == "on-request"
+            assert params["collaborationMode"]["mode"] == "default"
+            assert resumed
+            text += " Started the approved plan."
+        if "Explain the checks first." in prompt:
+            assert sandbox["type"] == "readOnly"
+            assert params["collaborationMode"]["mode"] == "plan"
+            text += " Kept planning."
+        if "clarification test" in prompt:
+            response = ask("item/tool/requestUserInput", questions=[
+                {"id": "choice", "header": "Choice", "question": "Which workspace?",
+                 "options": [{"label": "Main", "description": "Use the main workspace"}]}])
+            if response["answers"]:
+                assert response["answers"]["choice"]["answers"] == ["Main"]
+                text += " Got the answer."
+            else:
+                text += " No answer."
         if resumed:
             text += f" Resumed {thread_id}."
         if forked:

@@ -1,209 +1,115 @@
 # FastChat
 
-An accessible desktop app for chatting and coding with AI models from many
-providers, written in C++ with wxWidgets.
+FastChat is a keyboard- and screen-reader-friendly desktop app for chatting with
+AI models, working on code, and controlling other apps with your approval. It runs
+on Windows, macOS, and Linux.
 
-## What it does
+## Get started
 
-- **Conversations list** (the main window). New conversation (Ctrl+N) asks for a
-  name (leave it empty to have one generated after the first reply), the type -
-  chat, code or computer use - and for code, a folder. With a base folder for
-  code conversations set (Settings > General, such as your dev folder), the
-  folder starts there and a project's name is enough ("FastChat" for
-  C:\dev\FastChat); a folder that does not exist yet is created when you say so.
-- **Conversation windows**: the messages, a multiline box to write in (Enter
-  sends, Shift+Enter starts a new line; can be switched to Ctrl+Enter), an
-  Actions button, and a status bar with the model, context used of the model's
-  window, the last response's tokens and cost, the conversation's total, and the
-  provider's credits where it reports them.
-- **Send while it works**: a message sent while the model is busy is queued
-  ("Queued: ..." in the list) and goes to it at its next step, between tool
-  calls or right after it answers. Delete on a queued row takes it back; if you
-  stop the response, queued messages return to the message box. Claude Code
-  and Codex take them while they work, with a follow-up turn if the current turn has already finished.
-- **Activity** (Ctrl+T, or Actions): what is running alongside the
-  conversation and what has finished - Claude Code's subagents (their prompt,
-  every step they take, tokens and tool uses, and their summary), background
-  shells (their command and live output), and FastChat's own tools. It updates
-  every second without moving you while you read the details. A subagent's
-  current step also shows in the waiting row, its approval requests name it
-  ("Agent 'count files' wants to: Run: dir /b"), and agents and background
-  shells starting and finishing are events with their own sounds and speech.
-- **Compaction**: Ctrl+K (or Actions) summarizes the conversation so far; the
-  summary replaces the older messages in what is sent, and the list then starts
-  at the summary, as the model's context does (the older messages stay in the
-  Full history buffer). It also happens on its own when the context passes a
-  share of the model's window (80% by default, Settings > General). Claude Code
-  uses its own /compact; its compactions, automatic ones too, show its summary
-  in the list (Enter reads all of it).
-- **Errors explain themselves**: each one becomes a row in the conversation
-  ("Error: ..."); Enter on it shows the provider, address, HTTP status, request
-  id and what the server sent. Rate limits, server errors and dropped
-  connections are tried again automatically (twice) before giving up. Failures
-  are also written to fastchat.log.
-- **Code conversations** give the model tools inside the folder: list, read,
-  find, search, write and edit files, and run commands (asks first by default;
-  can be set to run freely or never). Asking shows the command (or what an
-  action does) in a read-only box, focused so it is read first and can be gone
-  through line by line; Run (or Enter) runs it, Don't run (or Escape) doesn't.
-- **Looking things up**: in chat and code conversations, models can search the
-  web (DuckDuckGo, no key needed), read a page as text (long pages in parts)
-  and check the date and time, so "what's the weather in London" gets an
-  answer rather than "I can't access that". These only read, so nothing is
-  asked first. It works with every API provider whose model takes tools;
-  Claude Code chats get its own WebSearch and WebFetch. Turn it off in Settings >
-  General ("Let models search the web and read pages") or per conversation
-  (Web search and pages). Codex and Freebuff chats don't have it yet.
-- **On the fly, from Actions**: Reasoning effort (Ctrl+Shift+E for the next
-  level) offers the levels the model takes - Claude Code low to max, Codex none
-  to extra high, Anthropic's per model, Gemini's and Ollama's where they think -
-  and is left out for models that don't reason. Commands (Ctrl+Shift+M for the
-  next) switches between asking, running without asking and never running, from
-  the next command on; computer use has the same for its actions.
-- **Computer use conversations** (Windows, the Mac, and Linux in an X11 session) let a model operate this computer.
-  It sees the window in front through its accessibility tree (every control,
-  numbered, the way a screen reader reads it) and, for models that take
-  images, a screenshot. It acts on controls directly (press, set text, focus)
-  or with the keyboard and mouse (keys, typing, clicks, drags, scrolling).
-  FastChat asks before every action (Allow / Don't allow, with an option to
-  allow the rest of the conversation), never acts on its own windows, and sends
-  nothing unless the target app is really in front. Ctrl+Alt+Escape
-  (Control+Option+Escape on the Mac) stops it from any window. Coding agents (Claude Code, Codex, Freebuff) can't drive it; use a
-  model from an API provider.
-- **Providers** (Settings > Providers): OpenAI, Anthropic, Google Gemini,
-  OpenRouter, Ollama Cloud, Ollama on your own machine, DeepSeek, Groq, Mistral,
-  xAI, any OpenAI-compatible server, and the coding agents **Claude Code**,
-  **Codex CLI** and **Freebuff CLI**, run on this computer with your own login. OpenAI goes through its
-  Responses API (newer models take tools only there when reasoning, and it gives
-  summaries of their reasoning); the others through their own APIs or OpenAI's
-  chat completions. Each lists its models with context
-  length and prices where the service gives them, and reports what it can about
-  the account:
-  - OpenRouter: credits remaining, purchased and used; the key's limit and its
-    usage today, this week, this month; free-tier status.
-  - OpenAI and Anthropic: this month's spend and token counts, with an optional
-    admin key.
-  - DeepSeek: balance.
-  - Ollama: version and the models loaded in memory.
-  - Claude Code: your login and plan, and plan usage (for example "50% used,
-    seven-day window") as it reports it, shown in the status bar.
-  - Codex: your login status and ChatGPT usage limits, with reset times when available.
-  - Freebuff: whether you are logged in, from its own config folder.
-  - Every provider: the rate-limit headers of the last response.
-- **Coding agents** (Claude Code, Codex, Freebuff) run their own tools in code
-  conversations. Claude Code's approval requests become FastChat's Allow / Don't
-  allow dialog. FastChat starts it in its default permission mode while asking
-  is on, even if your own settings use auto mode; your CLAUDE.md, MCP servers
-  and allow list still apply. Actions > Permission mode (Ctrl+Shift+M cycles
-  ask, accept edits, plan and auto, as Shift+Tab does in Claude Code) chooses
-  Claude Code's own mode for the conversation: ask before edits and commands,
-  accept edits, plan first, auto (Claude Code decides what needs asking),
-  don't ask (refuse what isn't allowed already), or allow everything. A change
-  while it works takes effect at once. In plan mode it only reads until its
-  plan is ready; the Plan ready dialog shows the plan and starts on it accepting
-  edits or asking before them, or keeps planning with what you want changed.
-  When Claude Code changes mode itself (a plan approved, entering plan mode),
-  the conversation follows and says so. When Claude Code asks you questions with choices,
-  a Questions dialog shows each one as a group of options (radio buttons for one
-  answer, check boxes for any number) with a box for an answer in your own
-  words; Answer sends your choices back, Don't answer tells it you declined.
-  Questions are always asked, even with everything allowed, and have their own
-  event (Question for you). Codex uses App Server. If you choose Codex or it is
-  your default, FastChat asks for a workspace when you create a conversation.
-  In a code conversation,
-  use **Conversation settings → Model → Choose session** before the first message
-  to start with a local Codex session's history. Clear **This workspace only**
-  to see sessions across workspaces for the current account. You can also enter a Codex session ID directly.
-  FastChat continues in a new session copied from the one you select.
-  To add or remove folders, use **Conversation settings → Model → Additional Codex writable folders**.
-  Changes apply from the next turn. With **Ask for additional access**, Codex can ask
-  to run a command or use files outside its workspace. When Codex requests extra
-  permissions, you can grant access for the current turn or for the live session.
-  Changes to the sandbox policy or workspace clear live grants. The Codex provider's
-  network setting controls network access inside the workspace sandbox. Freebuff asks in its own
-  question box, which becomes the Questions dialog. Each reply keeps the
-  agent's session id, so the next message resumes that session. Freebuff has no
-  headless mode at all, so it is driven the way BlindPilot drives it: its own
-  terminal interface runs in a pseudo-terminal off screen, the prompt is typed
-  into its composer, and the answer is taken from the chat Freebuff saves
-  (`~/.config/manicode/projects`); its screen is watched for the composer, the
-  model picker and its questions while the turn runs.
-  Freebuff is looked for on the PATH and in
-  npm's, Volta's, bun's, pnpm's, Yarn's, Scoop's and Homebrew's folders (%APPDATA%\npm,
-  %LOCALAPPDATA%\Volta\bin and the like), not only the PATH FastChat started with.
-- **Speech and sounds**: every event (message sent, response started, thinking,
-  complete, error, tool call, tool result, tool failed, command approval, and
-  more) can play a sound (a file, a sound pack's, or a built-in tone) and speak
-  a text template such as
-  `{model} is responding`. Responses can be spoken when complete or sentence by
-  sentence as they arrive. Tool calls and commands are only spoken with "Speak
-  tool calls and commands" on (Settings > Speech, or per conversation). Speech goes through **Prism** (statically linked:
-  NVDA, JAWS, ZDSR, OneCore, SAPI, UIA... or automatic) or straight to the
-  system's own voices with their own voice, rate and volume: **SAPI 5** on
-  Windows, AVSpeech on the Mac, **Speech Dispatcher** on Linux. On Windows that includes 32-bit SAPI voices, which
-  64-bit FastChat cannot load itself: FastChatSapi32.exe, a small 32-bit helper
-  beside it, speaks with them (a voice installed only for 32-bit programs is
-  listed as "Name (32-bit)"), and an old voice that crashes takes down only the
-  helper, which starts again when next needed. The voices are listed once in
-  the background (when FastChat starts) and kept, so the settings open at once
-  even with hundreds of voices installed.
-- **Sound packs**: a folder of sound files named after the events, chosen in
-  Settings > Sounds and events. "Import sound pack" takes a zip of the sound
-  files (named after the zip, or after the one folder they are in) and chooses
-  it; "Open sound packs folder" opens where packs are kept: `soundpacks` in the
-  data folder (packs in `soundpacks` beside FastChat.exe come with it). A file is named after the event's key, such as
-  `response_complete.wav` (WAV, OGG, MP3 or FLAC). Tool events can have
-  variants, the most specific found winning: `tool_call-command-git-commit`,
-  `tool_call-command-git`, `tool_call-bash` (the tool's own name),
-  `tool_call-command` (its kind: command, read, write, edit, search, list, web,
-  agent, todo, plan, mcp), then `tool_call`. The same goes for `tool_result`
-  and `tool_failed`; `task_started` and `task_finished` have `-agent` and
-  `-shell`, and `task_finished` also `-agent-failed`. An event the pack has no
-  sound for plays its built-in tone, and a sound file chosen for an event
-  plays instead of the pack's. Event keys: message_sent, response_started,
-  reasoning_started, response_complete, response_error, generation_stopped,
-  tool_call, tool_result, tool_failed, approval_needed, question_asked, conversation_opened,
-  conversation_created, title_generated, message_deleted, compacted,
-  task_started, task_finished.
-- **Per-conversation settings** (Ctrl+Shift+Comma) override any of it: model,
-  system prompt, reasoning effort, temperature, response length, command
-  approval, web search, speech, voice, rate, sound pack, and each event's sound and speech.
-- **Attachments**: any file goes with a message: images (PNG, JPEG, GIF, WebP,
-  up to 5 MB), PDFs (up to 30 MB), text files of any kind (up to 1 MB: source,
-  notes, CSV, REAPER projects..., in UTF-8, UTF-16 or an older encoding, which
-  becomes UTF-8), and anything else (MIDI, Word documents, archives...). Those
-  other files are saved in a code conversation's folder, in
-  fastchat-attachments (a file of the same name is not overwritten), and the
-  message says where, so the model's tools can open them; in a chat, one up to
-  100 KB goes in the message as base64. Attach files (Ctrl+Shift+F),
-  pasting a copied image or files with Ctrl+V, or dropping files on the window.
-  They wait in the Attachments list under the message box (Delete removes one).
-  Images and PDFs go to the model as themselves (OpenAI-style APIs, Anthropic,
-  Gemini; Ollama takes images only; Claude Code and Codex take both, Freebuff is given
-  their names and paths),
-  text files go into the message's text. Your messages' rows name what went
-  with them, and Edit and resend brings the attachments back.
-- **Updates**: every change to FastChat is built and published as the
-  [latest build](https://github.com/masonasons/FastChat/releases/latest).
-  Help > Check for updates looks for a newer one; Settings > Updates checks
-  automatically when FastChat starts and, if you like, every hour, 6 or 12 hours,
-  day or week, and can install what it finds without asking (it waits for any
-  response that is running to finish). Installing downloads the new build, puts
-  it over FastChat's folder (or app, on the Mac) and restarts FastChat; a
-  portable copy stays portable. A copy running from its source folder (a build
-  of your own) does not update itself.
-- **Importing conversations**: File > Import conversation (Ctrl+I) opens a
-  Basilisk conversation (.bskc) as a new chat: every exchange with its times
-  and models, the system prompt (earlier ones kept in notes where they
-  changed), temperature and response length, the model when you have a
-  provider of that kind, attachments and citations. A note at the top says
-  where it came from and anything that did not come over.
-  VoLlama JSON saves (.json), including older bare message lists, can also be
-  imported. These retain the system prompt, messages, reasoning and tool calls,
-  and use your default model. Saved summaries appear in notes; the full history
-  is restored as context. VoLlama saves do not include attachments or timestamps.
+1. Download the build for your system from [GitHub Releases](https://github.com/masonasons/FastChat/releases/latest).
+2. Open **Settings > Providers** and add a provider. If you use Codex, Claude Code,
+   or Freebuff, install its CLI and sign in there first.
+3. Press **Ctrl+N** to start a conversation. Choose **Chat** for text,
+   **Code** to work in a project folder, or **Computer use** to work with another app.
+   Leave the name blank to have FastChat name it after the first reply.
 
-## Keys
+FastChat supports OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama and Ollama
+Cloud, DeepSeek, Groq, Mistral, xAI, and OpenAI-compatible servers. **Account and
+credits** (Ctrl+Shift+A) shows the usage or balance your provider reports. The
+conversation status bar shows context size, tokens, and cost when available.
+
+## Coding agents
+
+Coding agents run locally with their own tools and sign-in. FastChat keeps the
+session ID so later messages can continue the same session. Use **Actions** to
+see the approval and reasoning settings available for the selected provider.
+
+### Codex
+
+- Choose Codex in **New conversation** and press **OK**. **Codex workspace** opens
+  with the folder you entered. You can keep it, browse to another folder, or
+  enter a new path and confirm its creation.
+- Choose **Start a new session** or **Continue an existing session**. Search by
+  title or folder and preview the last few messages before continuing. The picker starts with sessions
+  from your workspace and can include sessions from other workspaces. Continuing
+  copies the selected chat's history into a new Codex session.
+- **Ask for additional access** lets Codex ask to run a command, change a file,
+  or request access outside its workspace. In **Conversation settings > Model**,
+  add extra writable folders for the next turn. You can approve extra access for
+  one turn or the session when Codex offers that choice. Codex can still ask
+  for extra access when routine command prompts are turned off.
+- **Plan first (read-only)** lets Codex inspect the workspace, ask questions, and
+  present a plan. When the plan is ready, you can start it in the workspace
+  sandbox or send feedback and keep planning in read-only mode.
+- On Windows, **Check Windows sandbox** shows the executable, version, workspace,
+  and readiness reported by Codex. If setup is needed, you can ask Codex to run
+  its elevated setup. Windows may ask for administrator approval.
+- **Account and credits** shows the Codex usage windows and reset times available
+  for your ChatGPT login.
+
+### Claude Code and Freebuff
+
+Claude Code uses the project's CLAUDE.md, MCP servers, and allow lists. FastChat
+shows its permission requests, questions, and plan approval in dialogs, and
+displays subagent work and background shells in **Activity**. Use **Permission
+mode** to change how it handles edits and commands while it works.
+
+Freebuff runs in a local terminal managed by FastChat. Questions show up in
+FastChat's question dialog. The CLI must be installed and signed in.
+
+## Working in a conversation
+
+- **Read and send.** F6 moves between messages and the message box. Enter opens the
+  selected message for reading or sends from the message box. Shift+Enter inserts a
+  line break. Change the send key in Settings if you prefer Ctrl+Enter.
+- **Send while it works.** New messages queue while a response is running. Codex
+  and Claude Code can receive them during a turn. Delete takes a queued message
+  back, and stopping the response returns queued text to the message box.
+- **Review tool activity.** Ctrl+T opens **Activity**. Tool calls, results, and
+  errors also appear as rows in the message list. Press Enter to read the details.
+  Code tools use the conversation's folder. For FastChat's own command tool,
+  approval is required by default.
+- **Manage context.** Ctrl+K compacts the chat. FastChat uses the summary as
+  context and retains earlier messages in **Full history**. Automatic compaction
+  is configurable in **Settings > General**. Claude Code uses its own compaction.
+- **Search the web.** Compatible API models can search and read pages when web
+  tools are enabled. Coding agents use the web tools available through the agent.
+- **Attach files.** Use Ctrl+Shift+F, paste an image or copied files, or drag files
+  onto a conversation. Image and PDF support depends on the provider. Text
+  attachments are included in the message. Other files in code conversations are
+  copied to the project's fastchat-attachments folder for the model to open.
+- **Import and export.** File > Import conversation opens Basilisk (.bskc) and
+  VoLlama (.json) saves. Ctrl+E exports a conversation.
+
+## Accessibility and speech
+
+FastChat uses standard controls and includes shortcuts for reading messages,
+switching buffers, opening tools, and stopping speech. **Settings > Speech** lets
+you speak responses as they arrive or after they finish. You can use a screen
+reader through Prism or use system speech directly. FastChat supports 32-bit
+SAPI voices on Windows through the included FastChatSapi32.exe helper.
+
+**Settings > Sounds and events** controls what gets spoken or played for events
+such as messages, approvals, tool activity, and errors. You can import a sound
+pack ZIP or add files to the soundpacks folder in FastChat's data directory.
+Name a sound after its event, such as response_complete.wav or approval_needed.wav.
+**Conversation settings** can override speech, prompts, sounds, and other defaults
+for a single conversation.
+
+## Computer use
+
+On Windows, macOS, and Linux under X11, compatible API models can work with other
+apps through the accessibility tree, screenshots, and keyboard or mouse input.
+FastChat asks before acting by default. Press **Ctrl+Alt+Escape** from any window
+to stop computer use. On macOS, use **Control+Option+Escape**.
+
+## Updates
+
+Use **Help > Check for updates** or enable automatic updates in **Settings >
+Updates**. FastChat waits for running responses to finish before it installs an
+update. For a checkout you built yourself, pull the changes and rebuild.
+
+## Keyboard shortcuts
 
 Main window:
 
@@ -275,7 +181,9 @@ details, edit and resend, regenerate from here, and delete.
 
 ## Building
 
-Windows, with Visual Studio 2022 (C++ workload), CMake 3.24+ and Git:
+### Windows
+
+Install Visual Studio 2022 with the C++ workload, CMake and Git. Run:
 
 ```bat
 build.bat
@@ -430,6 +338,8 @@ On Linux:
   so both happen.
 
 ## Tests
+
+For Codex checks only, pass `--codex` to the test executable. The focused tests use a simulated Codex App Server.
 
 ```bat
 build.bat tests

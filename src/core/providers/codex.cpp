@@ -260,6 +260,7 @@ public:
 private:
     std::unique_ptr<ChildProcess> m_server;
     std::string m_session;
+    std::string m_model;
     json m_sandbox;
     std::string m_folder;
     std::string m_approval;
@@ -275,7 +276,8 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
     }
     std::string folder = turn.tools && !turn.folder.empty() ? turn.folder : AgentChatFolder();
     const ChatRequest& req = turn.request;
-    bool writable = turn.tools && turn.approval != "deny";
+    const bool plan = turn.tools && turn.approval == "plan";
+    bool writable = turn.tools && turn.approval != "deny" && !plan;
     std::error_code pathError;
     auto absoluteFolder = std::filesystem::absolute(PathFromUtf8(folder), pathError);
     if (pathError) {
@@ -299,7 +301,9 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
         sandbox["excludeTmpdirEnvVar"] = false;
         sandbox["excludeSlashTmp"] = false;
     }
-    const char* approval = writable && turn.approval == "ask" ? "on-request" : "never";
+    // Codex asks only when its rules or sandbox require approval. FastChat's
+    // run-without-asking setting still lets the user review those requests.
+    const char* approval = writable ? "on-request" : "never";
     // Clear live session grants when the selected workspace or policy changes.
     if (m_session != turn.resumeSession || m_folder != folder || m_sandbox != sandbox || m_approval != approval) {
         m_server.reset();
@@ -325,7 +329,8 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
 
         json params = {{"cwd", folder}, {"approvalPolicy", approval}, {"approvalsReviewer", "user"},
                        {"sandbox", writable ? "workspace-write" : "read-only"}};
-        if (writable && turn.approval == "ask") params["config"] = {{"features.request_permissions_tool", true}};
+        if (callbacks.askQuestions) params["config"]["features.default_mode_request_user_input"] = true;
+        if (writable) params["config"]["features.request_permissions_tool"] = true;
         if (!req.model.empty() && req.model != "default") params["model"] = req.model;
         const char* method = "thread/start";
         if (!turn.resumeSession.empty()) {
@@ -339,6 +344,7 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
         }
         json opened = StartupRequest(*m_server, ++m_nextRequest, method, params, cancel, result.error);
         m_session = Str(Object(opened, "thread"), "id");
+        m_model = Str(opened, "model");
         if (!result.error.empty() || m_session.empty()) {
             if (result.error.empty()) result.error = "Codex did not return a thread ID.";
             return failure();
@@ -360,6 +366,16 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
     if (!req.reasoningEffort.empty()) {
         start["effort"] = req.reasoningEffort == "none" ? "minimal" :
                           req.reasoningEffort == "max" ? "xhigh" : req.reasoningEffort;
+    }
+    const std::string model = start.contains("model") ? Str(start, "model") : m_model;
+    if (plan && model.empty()) {
+        result.error = "Select a Codex model to use Plan mode.";
+        return failure();
+    }
+    if (!model.empty()) {
+        start["collaborationMode"] = {{"mode", plan ? "plan" : "default"},
+            {"settings", {{"model", model}, {"reasoning_effort", start.value("effort", json())},
+                          {"developer_instructions", nullptr}}}};
     }
     const int startId = ++m_nextRequest;
     if (!Request(child, startId, "turn/start", start)) {
@@ -477,9 +493,35 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
         bool matches = eventThread == session && (turnId.empty() || eventTurn.empty() || eventTurn == turnId);
         if (ev.contains("id")) {
             json reply;
-            bool mayApprove = matches && writable && turn.approval == "ask" &&
+            bool mayApprove = matches && writable &&
                               !interruptSent && callbacks.approvePermission;
-            if (type == "item/permissions/requestApproval") {
+            if (type == "item/tool/requestUserInput" || type == "tool/requestUserInput") {
+                json answers = json::object();
+                if (matches && !interruptSent && callbacks.askQuestions) {
+                    std::vector<AgentQuestion> questions;
+                    std::vector<std::string> ids;
+                    for (const auto& entry : params.value("questions", json::array())) {
+                        std::string id = Str(entry, "id");
+                        if (id.empty()) continue;
+                        AgentQuestion question;
+                        question.header = Str(entry, "header");
+                        question.question = Str(entry, "question");
+                        question.secret = entry.value("isSecret", false);
+                        if (auto options = entry.find("options"); options != entry.end() && options->is_array()) {
+                            for (const auto& option : *options)
+                                question.options.push_back({Str(option, "label"), Str(option, "description")});
+                        }
+                        ids.push_back(std::move(id));
+                        questions.push_back(std::move(question));
+                    }
+                    std::vector<std::string> responses;
+                    if (!questions.empty() && callbacks.askQuestions(questions, responses) && responses.size() == ids.size()) {
+                        for (size_t i = 0; i < ids.size(); ++i)
+                            answers[ids[i]] = {{"answers", json::array({responses[i]})}};
+                    }
+                }
+                reply = {{"result", {{"answers", answers}}}};
+            } else if (type == "item/permissions/requestApproval") {
                 const json requested = Object(params, "permissions");
                 std::string details = PermissionDetails(requested);
                 PermissionDecision decision = PermissionDecision::Deny;
@@ -578,6 +620,15 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
                     reasoning.clear();
                     hasPending = true;
                 }
+            } else if (itype == "plan" && done) {
+                const std::string text = Str(item, "text");
+                if (!text.empty()) {
+                    if (plan) result.proposedPlan = text;
+                    flush();
+                    pending.role = Role::Assistant;
+                    pending.content = text;
+                    hasPending = true;
+                }
             } else if (itype == "reasoning") {
                 if (done) {
                     const auto summary = item.value("summary", std::vector<std::string>{});
@@ -672,6 +723,98 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
 }
 
 }  // namespace
+
+std::string PreviewCodexSession(const ProviderConfig& config, const std::string& folder,
+                               const std::string& id, std::string& error) {
+    ChildProcess server;
+    if (!OpenServer(server, config, folder, nullptr, error)) return {};
+    const json reply = StartupRequest(server, 2, "thread/turns/list",
+        {{"threadId", id}, {"limit", 3}, {"sortDirection", "desc"}, {"itemsView", "full"}}, nullptr, error);
+    const json turns = reply.value("data", json::array());
+    std::string preview;
+    for (auto turn = turns.rbegin(); turn != turns.rend(); ++turn) {
+        for (const auto& item : turn->value("items", json::array())) {
+            std::string type = Str(item, "type");
+            if (type == "agentMessage") {
+                const std::string text = Str(item, "text");
+                if (!text.empty()) preview += "Codex\n" + TruncateUtf8(text, 2000) + "\n\n";
+            } else if (type == "userMessage") {
+                for (const auto& part : item.value("content", json::array())) {
+                    if (Str(part, "type") == "text") {
+                        const std::string text = Str(part, "text");
+                        if (!text.empty()) preview += "You\n" + TruncateUtf8(text, 2000) + "\n\n";
+                    }
+                }
+            }
+        }
+    }
+    return Trim(preview);
+}
+
+CodexSandboxReport CheckCodexSandbox(const ProviderConfig& config, const std::string& folder, bool setup) {
+    const std::string program = config.baseUrl.empty() ? FindProgram("codex") : config.baseUrl;
+    CodexSandboxReport report;
+    if (program.empty()) {
+        report.details = "Codex was not found. Check the executable in the Codex provider settings.";
+        return report;
+    }
+    report.details = "Program: " + program;
+    if (!folder.empty()) report.details += "\nWorkspace: " + folder;
+    std::string version, error;
+    if (CaptureProgram({program, "--version"}, version, error, 5000))
+        report.details += "\nVersion: " + OneLine(Trim(version), 120);
+    error.clear();
+    ChildProcess server;
+    if (!OpenServer(server, config, folder, nullptr, error)) {
+        report.details += "\n\nApp Server could not start: " + error;
+        const std::string stderrText = Trim(SanitizeUtf8(server.Stderr()));
+        if (!stderrText.empty()) report.details += "\n" + TruncateUtf8(stderrText, 2000);
+        return report;
+    }
+    const json readiness = StartupRequest(server, 2, "windowsSandbox/readiness", json::object(), nullptr, error);
+    const std::string status = Str(readiness, "status");
+    report.needsSetup = status == "notConfigured" || status == "updateRequired";
+    if (!error.empty()) {
+        report.details += "\n\nCould not check Windows sandbox readiness: " + error;
+    } else if (status == "ready") {
+        report.details += "\n\nCodex reports that the Windows sandbox is ready.";
+    } else if (report.needsSetup) {
+        report.details += status == "notConfigured" ? "\n\nCodex reports that the Windows sandbox needs setup."
+                                                     : "\n\nCodex reports that the Windows sandbox setup needs an update.";
+    } else {
+        report.details += "\n\nCodex did not report Windows sandbox readiness.";
+    }
+    if (!setup || !report.needsSetup) return report;
+    json params = {{"mode", "elevated"}};
+    if (!folder.empty()) params["cwd"] = folder;
+    if (!Request(server, 3, "windowsSandbox/setupStart", params)) {
+        report.details += "\nCould not send the setup request to Codex.";
+        return report;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(3);
+    std::string line;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto read = server.ReadLine(line, 100);
+        if (read == ChildProcess::Read::End) break;
+        if (read != ChildProcess::Read::Line) continue;
+        const json event = json::parse(line, nullptr, false);
+        if (!event.is_object()) continue;
+        if (Str(event, "method") == "windowsSandbox/setupCompleted") {
+            const auto completed = Object(event, "params");
+            const bool success = completed.value("success", false);
+            report.needsSetup = !success;
+            report.details += success ? "\n\nWindows sandbox setup completed." :
+                                        "\n\nWindows sandbox setup failed: " + Str(completed, "error");
+            return report;
+        }
+        if (event.value("id", json()) == 3 && !Object(event, "result").value("started", false)) {
+            report.details += "\n\nWindows sandbox setup did not start. " + Str(Object(event, "error"), "message");
+            return report;
+        }
+    }
+    report.details += "\n\nCodex did not report that sandbox setup completed.";
+    return report;
+}
 
 std::vector<std::pair<std::string, std::string>> ListCodexSessions(
     const ProviderConfig& config, const std::string& folder, bool workspaceOnly, std::string& error) {

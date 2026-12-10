@@ -12,6 +12,189 @@
 
 namespace {
 
+bool ConfirmWorkspace(wxWindow* parent, const std::string& path, bool create) {
+    if (path.empty() || !wxFileName::DirName(U(path)).IsAbsolute()) {
+        ShowError(parent, "Enter the full path to a workspace folder.");
+        return false;
+    }
+    if (wxFileName::DirExists(U(path))) return true;
+    if (!create) {
+        ShowError(parent, "Choose an existing workspace before looking for sessions.");
+        return false;
+    }
+    if (!AskYesNo(parent, "Create the workspace folder " + U(path) + "?", "New workspace")) return false;
+    if (wxFileName::Mkdir(U(path), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL)) return true;
+    ShowError(parent, "Could not create " + U(path) + ".");
+    return false;
+}
+
+int PickCodexSession(wxWindow* parent, const std::vector<std::pair<std::string, std::string>>& sessions) {
+    wxDialog dialog(parent, wxID_ANY, "Codex sessions", wxDefaultPosition, wxSize(680, 430),
+                    wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    auto* layout = new wxBoxSizer(wxVERTICAL);
+    auto* search = new wxTextCtrl(&dialog, wxID_ANY);
+    layout->Add(LabeledRow(&dialog, "&Search sessions:", search), 0, wxEXPAND | wxALL, 8);
+    auto* list = new wxListBox(&dialog, wxID_ANY);
+    list->SetName("Matching Codex sessions");
+    layout->Add(list, 1, wxEXPAND | wxLEFT | wxRIGHT, 8);
+    layout->Add(dialog.CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 8);
+    dialog.SetSizer(layout);
+    auto* preview = static_cast<wxButton*>(dialog.FindWindow(wxID_OK));
+    preview->SetLabel("&Preview session");
+    std::vector<int> matches;
+    auto update = [&] {
+        const wxString query = search->GetValue().Lower();
+        matches.clear();
+        list->Clear();
+        for (size_t i = 0; i < sessions.size(); ++i) {
+            const wxString label = U(sessions[i].second);
+            if (!query.empty() && !label.Lower().Contains(query)) continue;
+            matches.push_back(static_cast<int>(i));
+            list->Append(label);
+        }
+        if (!matches.empty()) list->SetSelection(0);
+        preview->Enable(!matches.empty());
+    };
+    search->Bind(wxEVT_TEXT, [&](wxCommandEvent&) { update(); });
+    list->Bind(wxEVT_LISTBOX_DCLICK, [&](wxCommandEvent&) { if (list->GetSelection() >= 0) dialog.EndModal(wxID_OK); });
+    update();
+    search->SetFocus();
+    if (dialog.ShowModal() != wxID_OK || list->GetSelection() < 0) return -1;
+    return matches[list->GetSelection()];
+}
+
+class CodexWorkspaceDialog : public wxDialog {
+public:
+    CodexWorkspaceDialog(wxWindow* parent, ProviderConfig provider, const std::string& folder, bool allowReadOnly)
+        : wxDialog(parent, wxID_ANY, "Codex workspace"), m_provider(std::move(provider)) {
+        auto* layout = new wxBoxSizer(wxVERTICAL);
+        m_folder = new wxTextCtrl(this, wxID_ANY, U(folder));
+        layout->Add(LabeledRow(this, "&Workspace folder:", m_folder), 0, wxEXPAND | wxALL, 8);
+        auto* browse = new wxButton(this, wxID_ANY, "&Browse...");
+        layout->Add(browse, 0, wxLEFT | wxBOTTOM, 8);
+        browse->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            const auto path = Folder();
+            wxDirDialog picker(this, "Choose a workspace folder", wxFileName::DirExists(U(path)) ? U(path) : U(GetHomeDir()),
+                               wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
+            if (picker.ShowModal() == wxID_OK) m_folder->SetValue(picker.GetPath());
+        });
+        m_all = new wxCheckBox(this, wxID_ANY, "Include sessions from &other workspaces");
+        layout->Add(m_all, 0, wxLEFT | wxBOTTOM, 8);
+#ifdef _WIN32
+        m_sandbox = new wxButton(this, wxID_ANY, "Check Windows &sandbox...");
+        layout->Add(m_sandbox, 0, wxLEFT | wxBOTTOM, 8);
+        m_sandbox->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { CheckSandbox(false); });
+#endif
+        auto* buttons = new wxBoxSizer(wxHORIZONTAL);
+        auto* fresh = new wxButton(this, wxID_ANY, "Start a &new session");
+        m_continue = new wxButton(this, wxID_ANY, "Continue an &existing session...");
+        buttons->Add(fresh, 0, wxRIGHT, 6);
+        buttons->Add(m_continue, 0, wxRIGHT, 6);
+        buttons->Add(new wxButton(this, wxID_CANCEL, "&Cancel"));
+        layout->Add(buttons, 0, wxALL, 8);
+        if (allowReadOnly) {
+            auto* readOnly = new wxButton(this, wxID_ANY, "Start a &read-only chat without a workspace");
+            layout->Add(readOnly, 0, wxLEFT | wxBOTTOM, 8);
+            readOnly->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { EndModal(wxID_NO); });
+        }
+        fresh->SetDefault();
+        fresh->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            if (ConfirmWorkspace(this, Folder(), true)) EndModal(wxID_OK);
+        });
+        m_continue->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ChooseSession(); });
+        SetSizerAndFit(layout);
+        m_folder->SetFocus();
+    }
+
+    std::string Folder() const {
+        return ResolveFolder(S(m_folder->GetValue()), AppSettings().general.codeFolder, GetHomeDir());
+    }
+    const std::string& Session() const { return m_session; }
+
+private:
+#ifdef _WIN32
+    void CheckSandbox(bool setup) {
+        std::string folder = Folder();
+        if (!wxFileName::DirExists(U(folder))) folder.clear();
+        m_sandbox->Disable();
+        m_sandbox->SetLabel(setup ? "Setting up Windows sandbox..." : "Checking Windows sandbox...");
+        RunInBackground<CodexSandboxReport>(this, [provider = m_provider, folder, setup]() {
+            return CheckCodexSandbox(provider, folder, setup);
+        }, [this, setup](CodexSandboxReport report) {
+            m_sandbox->SetLabel("Check Windows &sandbox...");
+            m_sandbox->Enable();
+            ShowTextDialog(this, "Codex Windows sandbox", U(report.details));
+            if (!setup && report.needsSetup &&
+                AskYesNo(this, "Run Codex's elevated sandbox setup now? Windows may ask for administrator approval.",
+                         "Set up Windows sandbox")) {
+                CheckSandbox(true);
+            } else {
+                m_sandbox->SetFocus();
+            }
+        });
+    }
+#endif
+
+    void ChooseSession() {
+        const std::string folder = Folder();
+        if (!ConfirmWorkspace(this, folder, false)) return;
+        const bool workspaceOnly = !m_all->GetValue();
+        m_continue->Disable();
+        using Sessions = std::vector<std::pair<std::string, std::string>>;
+        using Result = std::pair<Sessions, std::string>;
+        RunInBackground<Result>(this, [provider = m_provider, folder, workspaceOnly]() {
+            Result result;
+            result.first = ListCodexSessions(provider, folder, workspaceOnly, result.second);
+            return result;
+        }, [this, folder](Result result) {
+            m_continue->Enable();
+            if (Folder() != folder) return;
+            if (!result.second.empty() || result.first.empty()) {
+                ShowError(this, result.second.empty() ? wxString("No matching Codex sessions.") : U(result.second));
+                m_continue->SetFocus();
+                return;
+            }
+            const int selected = PickCodexSession(this, result.first);
+            if (selected >= 0) {
+                const auto& [id, title] = result.first[selected];
+                PreviewSession(folder, id, title);
+            }
+        });
+    }
+
+    void PreviewSession(const std::string& folder, const std::string& id, const std::string& title) {
+        m_continue->Disable();
+        using Preview = std::pair<std::string, std::string>;
+        RunInBackground<Preview>(this, [provider = m_provider, folder, id]() {
+            Preview result;
+            result.first = PreviewCodexSession(provider, folder, id, result.second);
+            return result;
+        }, [this, folder, id, title](Preview result) {
+            m_continue->Enable();
+            if (Folder() != folder) return;
+            if (!result.second.empty()) {
+                ShowError(this, "Could not load the session preview. " + U(result.second));
+            } else {
+                ShowTextDialog(this, "Codex session preview", U(title + "\n\n" +
+                    (result.first.empty() ? "No recent messages to preview." : result.first)));
+            }
+            if (AskYesNo(this, "Continue from " + U(title) + "?", "Continue Codex session")) {
+                m_session = id;
+                EndModal(wxID_OK);
+            }
+        });
+    }
+
+    ProviderConfig m_provider;
+    wxTextCtrl* m_folder;
+    wxCheckBox* m_all;
+    wxButton* m_continue;
+#ifdef _WIN32
+    wxButton* m_sandbox;
+#endif
+    std::string m_session;
+};
+
 class NewConversationDialog : public wxDialog {
 public:
     explicit NewConversationDialog(wxWindow* parent)
@@ -52,10 +235,6 @@ public:
         SetSize(wxSize(560, -1));
 
         m_type->Bind(wxEVT_RADIOBOX, [this](wxCommandEvent&) { UpdateEnabled(); });
-        m_folder->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) {
-            m_folderChosen = true;
-            e.Skip();
-        });
         m_browse->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             Browse(UsesCodex() ? "Choose a Codex workspace" : "Choose the project folder");
         });
@@ -82,15 +261,17 @@ public:
         c.folder = c.type == ConversationType::Code ? Folder() : std::string();
         c.providerId = m_providerId;
         c.model = m_model;
+        c.codexSourceThread = m_codexSourceThread;
         return c;
     }
 
 private:
-    bool UsesCodex() const {
+    const ProviderConfig* CodexConfig() const {
         const auto& settings = AppSettings();
         const auto* provider = m_providerId.empty() ? settings.DefaultProvider() : settings.FindProvider(m_providerId);
-        return m_type->GetSelection() != 2 && provider && provider->kind == "codex";
+        return m_type->GetSelection() != 2 && provider && provider->kind == "codex" ? provider : nullptr;
     }
+    bool UsesCodex() const { return CodexConfig() != nullptr; }
 
     void UpdateEnabled() {
         bool codex = UsesCodex();
@@ -138,18 +319,16 @@ private:
     }
 
     void OnOk(wxCommandEvent& e) {
-        if (UsesCodex()) {
-            const bool chat = m_type->GetSelection() == 0;
-            if ((!m_folderChosen || Folder().empty()) && !Browse("Choose a Codex workspace")) {
-                if (chat && AskYesNo(this, "Create a read-only Codex chat without a workspace?", "Codex workspace"))
-                    e.Skip();
-                return;
-            }
-            // A chat with a selected workspace is a code conversation.
-            if (chat) {
+        if (const auto* provider = CodexConfig()) {
+            CodexWorkspaceDialog setup(this, *provider, Folder(), m_type->GetSelection() == 0);
+            const int answer = setup.ShowModal();
+            if (answer == wxID_OK) {
+                m_folder->SetValue(U(setup.Folder()));
+                m_codexSourceThread = setup.Session();
                 m_type->SetSelection(1);
-                UpdateEnabled();
             }
+            if (answer == wxID_OK || answer == wxID_NO) e.Skip();
+            return;
         }
         if (m_type->GetSelection() == 1) {
             std::string folder = Folder();
@@ -188,7 +367,7 @@ private:
     wxStaticText* m_modelLabel;
     std::string m_providerId;
     std::string m_model;
-    bool m_folderChosen = false;
+    std::string m_codexSourceThread;
 };
 
 }  // namespace

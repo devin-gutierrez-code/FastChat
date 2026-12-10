@@ -104,6 +104,13 @@ struct AccountInfo {
 // Local Codex sessions that can supply history for a new FastChat conversation.
 std::vector<std::pair<std::string, std::string>> ListCodexSessions(
     const ProviderConfig& config, const std::string& folder, bool workspaceOnly, std::string& error);
+struct CodexSandboxReport {
+    std::string details;
+    bool needsSetup = false;
+};
+CodexSandboxReport CheckCodexSandbox(const ProviderConfig& config, const std::string& folder, bool setup);
+std::string PreviewCodexSession(const ProviderConfig& config, const std::string& folder,
+                               const std::string& id, std::string& error);
 
 // ---------------------------------------------------------------------------
 // Chat
@@ -143,6 +150,7 @@ struct ChatResult {
     std::vector<ToolCall> toolCalls;
     Usage usage;
     std::string stopReason;
+    std::string proposedPlan;   // Completed plan for the conversation runner to review with the user.
     std::string model;          // the model that actually answered
     std::string responseId;
     json providerData;          // stored on the message; see Message::providerData
@@ -214,6 +222,7 @@ struct AgentQuestion {
     std::string question;
     std::vector<Option> options;
     bool multiSelect = false;  // any number of the options, not just one
+    bool secret = false;
 };
 
 enum class PermissionDecision { Deny, AllowOnce, AllowSession };

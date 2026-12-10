@@ -166,7 +166,8 @@ private:
             m_approval = new wxChoice(panel, wxID_ANY);
             UpdateCommandChoices();
             const std::string& a = m_work.commandApproval;
-            m_approval->SetSelection(a == "ask" ? 1 : a == "auto" ? 2 : a == "deny" ? 3 : 0);
+            m_approval->SetSelection(a == "ask" ? 1 : a == "auto" ? 2 : a == "deny" ? 3 :
+                                      a == "plan" && m_approval->GetCount() > 4 ? 4 : 0);
             s->Add(LabeledRow(panel, computer ? "&Actions:" : "&Commands:", m_approval, 0), 0, wxALL, 6);
         }
         panel->SetSizer(s);
@@ -194,9 +195,10 @@ private:
         m_approval->Clear();
         m_approval->Append("Default");
         m_approval->Append(computer ? "Ask before each action" : codex ? "Ask for additional access" : "Ask each time");
-        m_approval->Append(computer ? "Act without asking" : codex ? "Stay in the workspace sandbox" : "Run without asking");
+        m_approval->Append(computer ? "Act without asking" : codex ? "Run in workspace, ask for extra access" : "Run without asking");
         m_approval->Append(computer ? "Only look, never act" : codex ? "Read-only sandbox" : "Never run commands");
-        m_approval->SetSelection(std::max(0, selection));
+        if (codex) m_approval->Append("Plan first (read-only)");
+        m_approval->SetSelection(selection >= 0 && static_cast<unsigned>(selection) < m_approval->GetCount() ? selection : 0);
     }
 
     const ProviderConfig* CodexConfig() const {
@@ -367,7 +369,7 @@ private:
             for (const auto& path : m_writableFolders->GetStrings()) m_work.codexWritableFolders.push_back(S(path));
         }
         if (m_approval) {
-            static const char* kApproval[] = {"", "ask", "auto", "deny"};
+            static const char* kApproval[] = {"", "ask", "auto", "deny", "plan"};
             m_work.commandApproval = kApproval[std::max(0, m_approval->GetSelection())];
         }
         SpeechOverrides& o = m_work.speech;

@@ -473,6 +473,7 @@ void MainFrame::OnNew(wxCommandEvent&) {
     c.folder = choice.folder;
     c.settings.providerId = choice.providerId;
     c.settings.model = choice.model;
+    c.settings.codexSourceThread = choice.codexSourceThread;
     if (c.title.empty() && !AppSettings().general.autoTitle) {
         c.title = std::string(c.type == ConversationType::Code ? "Code " : c.type == ConversationType::Computer ? "Computer use " : "Chat ") +
                   FormatLocalTime(NowSeconds());

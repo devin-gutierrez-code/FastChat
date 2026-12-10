@@ -54,7 +54,8 @@ public:
                                                  wxDefaultSize, q.options.empty() ? wxRB_GROUP : 0);
                 box->Add(g.otherRadio, 0, wxALL, 4);
             }
-            g.other = new wxTextCtrl(parentBox, wxID_ANY);
+            g.other = new wxTextCtrl(parentBox, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
+                                     q.secret ? wxTE_PASSWORD : 0);
             box->Add(LabeledRow(parentBox, q.multiSelect ? "Anything else:" : "Your own answer:", g.other), 0, wxEXPAND | wxALL, 4);
             if (g.otherRadio) {
                 // Writing an answer of one's own chooses it.

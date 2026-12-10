@@ -691,6 +691,10 @@ static void TestCodex(const std::string& root) {
     codex.kind = "codex";
     codex.name = "Codex";
     codex.baseUrl = codexProgram;
+    const auto sandboxCheck = CheckCodexSandbox(codex, root, false);
+    CHECK(sandboxCheck.needsSetup && sandboxCheck.details.find("needs an update") != std::string::npos);
+    const auto sandboxSetup = CheckCodexSandbox(codex, root, true);
+    CHECK(!sandboxSetup.needsSetup && sandboxSetup.details.find("setup completed") != std::string::npos);
     {
         auto provider = CreateProvider(codex);
         AccountInfo usage = provider->GetAccountInfo(nullptr);
@@ -701,6 +705,8 @@ static void TestCodex(const std::string& root) {
         std::string error;
         auto sessions = ListCodexSessions(codex, root, true, error);
         CHECK(error.empty() && sessions.size() == 1 && sessions[0].first == "earlier-thread");
+        const std::string preview = PreviewCodexSession(codex, root, "earlier-thread", error);
+        CHECK(error.empty() && preview == "You\nEarlier question\n\nCodex\nEarlier answer");
         sessions = ListCodexSessions(codex, root, false, error);
         CHECK(error.empty() && sessions.size() == 2 && sessions[0].first == "earlier-thread");
         CHECK(sessions.size() == 2 && sessions[1].second.find("other-workspace") != std::string::npos);
@@ -718,12 +724,43 @@ static void TestCodex(const std::string& root) {
         CHECK(fork.outcome == ChatListener::Outcome::Done && fork.text.find("Continued from earlier-thread.") != std::string::npos);
         CHECK(fork.messages.size() == 1 && fork.messages.back().providerData["codex"].value("thread_id", "") == "forked-thread");
         CHECK(AppProviderCache().GetAccount(codex.id, usage) && usage.summary.find("25%") != std::string::npos);
+        continuation.codexSourceThread.clear();
+        continuation.request.messages = {UserMessage("clarification test")};
+        auto answered = Drive(continuation, nullptr, [](TestListener& listener) { listener.questionAnswers = {"Main"}; });
+        CHECK(answered.asked.size() == 1 && answered.asked.front().options.size() == 1);
+        CHECK(answered.outcome == ChatListener::Outcome::Done && answered.text.find("Got the answer.") != std::string::npos);
+        auto declined = Drive(continuation, nullptr, [](TestListener& listener) { listener.answerQuestions = false; });
+        CHECK(declined.outcome == ChatListener::Outcome::Done && declined.text.find("No answer.") != std::string::npos);
+        continuation.toolContext.commandApproval = "plan";
+        continuation.request.messages = {UserMessage("draft a plan")};
+        auto planned = Drive(continuation);
+        CHECK(planned.outcome == ChatListener::Outcome::Done && planned.Said("1. Inspect the workspace."));
+        CHECK(planned.plans == std::vector<std::string>{"1. Inspect the workspace."});
+        auto approved = Drive(continuation, nullptr, [](TestListener& listener) { listener.planDecision.start = true; });
+        CHECK(approved.outcome == ChatListener::Outcome::Done &&
+              approved.text.find("Started the approved plan.") != std::string::npos);
+        CHECK(approved.Said("Implement the approved plan."));
+        auto revised = Drive(continuation, nullptr, [](TestListener& listener) {
+            listener.planDecision.feedback = "Explain the checks first.";
+        });
+        CHECK(revised.outcome == ChatListener::Outcome::Done && revised.text.find("Kept planning.") != std::string::npos);
     }
     std::cout << "  codex: command and file change\n";
     TestListener cx = RunAgentTurn(codex, {}, "Please run the build", true, true, root);
     if (!cx.error.empty()) std::cerr << "    error: " << cx.error << "\n";
     CHECK(cx.outcome == ChatListener::Outcome::Done);
     CHECK(cx.approvals.size() == 1 && cx.approvals[0].find("dir /b") != std::string::npos);
+    {
+        ChatTurn automatic;
+        automatic.provider = codex;
+        automatic.tools = true;
+        automatic.toolContext.root = root;
+        automatic.toolContext.commandApproval = "auto";
+        automatic.request.messages = {UserMessage("Please run the build with file approval")};
+        TestListener asked = Drive(automatic, nullptr, [](TestListener& listener) { listener.approve = false; });
+        CHECK(asked.outcome == ChatListener::Outcome::Done && asked.approvals.size() == 2);
+        CHECK(asked.messages.size() == 5 && asked.messages[1].toolError && asked.messages[3].toolError);
+    }
     CHECK_EQ(cx.messages.size(), size_t{5});  // call, output, change call, change, answer
     if (cx.messages.size() == 5) {
         CHECK_EQ(cx.messages[0].toolCalls[0].name, std::string("run_command"));

@@ -69,7 +69,7 @@ bool AskToAllow(wxWindow* parent, const ApprovalRequest& request, bool& allowAll
     return allowed;
 }
 
-PlanDecision AskPlanApproval(wxWindow* parent, const wxString& asker, const std::string& plan) {
+PlanDecision AskPlanApproval(wxWindow* parent, const wxString& asker, const std::string& plan, bool codex) {
     enum { ID_ACCEPT_EDITS = wxID_HIGHEST + 1, ID_ASK_EDITS, ID_KEEP };
     wxDialog dlg(parent, wxID_ANY, "Plan ready", wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
@@ -82,10 +82,10 @@ PlanDecision AskPlanApproval(wxWindow* parent, const wxString& asker, const std:
     auto* feedback = new wxTextCtrl(&dlg, wxID_ANY, "", wxDefaultPosition, wxSize(640, 60), wxTE_MULTILINE);
     sizer->Add(feedback, 0, wxEXPAND | wxALL, 10);
     auto* buttons = new wxBoxSizer(wxHORIZONTAL);
-    auto* acceptEdits = new wxButton(&dlg, ID_ACCEPT_EDITS, "Start, &accepting edits");
-    auto* askEdits = new wxButton(&dlg, ID_ASK_EDITS, "Start, asking &before edits");
+    if (!codex) buttons->Add(new wxButton(&dlg, ID_ACCEPT_EDITS, "Start, &accepting edits"), 0, wxRIGHT, 8);
+    auto* askEdits = new wxButton(&dlg, ID_ASK_EDITS,
+                                  codex ? "&Start in the workspace sandbox" : "Start, asking &before edits");
     auto* keep = new wxButton(&dlg, ID_KEEP, "&Keep planning");
-    buttons->Add(acceptEdits, 0, wxRIGHT, 8);
     buttons->Add(askEdits, 0, wxRIGHT, 8);
     buttons->Add(keep, 0);
     sizer->Add(buttons, 0, wxALIGN_RIGHT | wxLEFT | wxRIGHT | wxBOTTOM, 10);

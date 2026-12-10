@@ -29,6 +29,7 @@ struct NewConversationChoice {
     std::string folder;
     std::string providerId;  // empty: default
     std::string model;
+    std::string codexSourceThread;
 };
 bool AskNewConversation(wxWindow* parent, NewConversationChoice& out);
 
@@ -67,5 +68,5 @@ bool AskToAllow(wxWindow* parent, const ApprovalRequest& request, bool& allowAll
 
 // A coding agent's plan (Claude Code's plan mode): start on it accepting
 // edits, start asking before edits, or keep planning (with what to change).
-PlanDecision AskPlanApproval(wxWindow* parent, const wxString& asker, const std::string& plan);
+PlanDecision AskPlanApproval(wxWindow* parent, const wxString& asker, const std::string& plan, bool codex = false);
 

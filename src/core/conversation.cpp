@@ -89,6 +89,7 @@ json ConversationSettingsToJson(const ConversationSettings& s) {
     PutOpt(j, "maxTokens", s.maxTokens);
     if (!s.reasoningEffort.empty()) j["reasoningEffort"] = s.reasoningEffort;
     if (!s.commandApproval.empty()) j["commandApproval"] = s.commandApproval;
+    if (!s.codexWritableFolders.empty()) j["codexWritableFolders"] = s.codexWritableFolders;
     if (!s.agentMode.empty()) j["agentMode"] = s.agentMode;
     PutOpt(j, "webTools", s.webTools);
     PutOpt(j, "soundsEnabled", s.soundsEnabled);
@@ -128,6 +129,12 @@ ConversationSettings ConversationSettingsFromJson(const json& j) {
     GetOpt(j, "maxTokens", s.maxTokens);
     s.reasoningEffort = j.value("reasoningEffort", std::string());
     s.commandApproval = j.value("commandApproval", std::string());
+    if (auto folders = j.find("codexWritableFolders"); folders != j.end() && folders->is_array()) {
+        for (const auto& folder : *folders) {
+            if (folder.is_string() && !folder.get_ref<const std::string&>().empty())
+                s.codexWritableFolders.push_back(folder.get<std::string>());
+        }
+    }
     s.agentMode = j.value("agentMode", std::string());
     GetOpt(j, "webTools", s.webTools);
     GetOpt(j, "soundsEnabled", s.soundsEnabled);

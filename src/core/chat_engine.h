@@ -34,6 +34,13 @@ public:
     // Asked when a command (or, for coding agents, another action such as
     // writing a file) needs approval; call `answer` (on the UI thread) once.
     virtual void OnApproveCommand(const std::string& what, bool isCommand, std::function<void(bool)> answer) = 0;
+    virtual void OnApprovePermission(const std::string& what, bool sessionOption,
+                                     std::function<void(PermissionDecision)> answer) {
+        (void)sessionOption;
+        OnApproveCommand(what, false, [answer = std::move(answer)](bool allowed) {
+            answer(allowed ? PermissionDecision::AllowOnce : PermissionDecision::Deny);
+        });
+    }
     // A coding agent asks the user questions with choices; call `answer` (on the
     // UI thread) once: whether they answered, and one answer per question.
     virtual void OnAskQuestions(const std::vector<AgentQuestion>& questions,
@@ -71,6 +78,7 @@ struct ChatTurn {
     bool computer = false;        // computer use conversation
     bool vision = true;           // the model can see images (computer use sends screenshots)
     ToolContext toolContext;      // also the approval setting for computer use
+    std::vector<std::string> codexWritableFolders;
     std::string agentMode;        // Claude Code's permission mode; empty: from the approval setting
     int maxSteps = 50;
     // Compaction: summarize the history first (compactFirst), or only that
@@ -106,6 +114,7 @@ private:
     void RunAgentTurn(ChatTurn turn, Provider& provider);
     void Post(std::function<void(ChatListener&)> fn);
     bool AskApproval(const std::string& what, bool isCommand);
+    PermissionDecision AskPermission(const std::string& what, bool sessionOption);
     bool AskQuestions(const std::vector<AgentQuestion>& questions, std::vector<std::string>& answers);
     PlanDecision AskPlan(const std::string& plan);
     std::string TakeModeChange();
@@ -113,6 +122,7 @@ private:
     std::function<void(std::function<void()>)> m_post;
     ChatListener* m_listener = nullptr;
     std::thread m_thread;
+    std::unique_ptr<Provider> m_codex;
     std::atomic<bool> m_cancel{false};
     std::atomic<bool> m_running{false};
     std::mutex m_queueMutex;

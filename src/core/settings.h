@@ -23,6 +23,7 @@ struct ProviderConfig {
     std::string defaultModel;
     bool enabled = true;
     json extra = json::object();  // kind-specific (organization id, extra headers...)
+    bool operator==(const ProviderConfig&) const = default;
 };
 
 struct GeneralSettings {

@@ -1,45 +1,137 @@
 #!/usr/bin/env python3
-"""A stand-in for `codex exec --json`, for FastChat's tests.
-
-Emits the documented JSONL events. A prompt containing "run" makes it run a
-command and change a file; the sandbox it was given is reported in its
-reasoning so tests can check it.
-"""
+"""A stdio Codex App Server stand-in for FastChat's core tests."""
 import json
 import os
 import sys
 
-args = sys.argv[1:]
-sandbox = args[args.index("--sandbox") + 1] if "--sandbox" in args else "?"
-network = "sandbox_workspace_write.network_access=true" in args
-resume = args[args.index("resume") + 1] if "resume" in args else None
-# Attached images (--image FILE), which must come before the "-" for standard input.
-images = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--image", "-i")]
-assert args[-1] == "-", args
-prompt = sys.stdin.read()
+
+def send(message):
+    print(json.dumps(message), flush=True)
 
 
-def out(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
+def reply(request, result):
+    send({"id": request["id"], "result": result})
 
 
-out({"type": "thread.started", "thread_id": resume or "thread-1"})
-out({"type": "turn.started"})
-out({"type": "item.completed", "item": {"id": "item_0", "type": "reasoning", "text": "sandbox=" + sandbox + (" +network" if network else "")}})
-if "run" in prompt:
-    out({"type": "item.started", "item": {"id": "item_1", "type": "command_execution", "command": "dir /b",
-         "status": "in_progress"}})
-    out({"type": "item.completed", "item": {"id": "item_1", "type": "command_execution", "command": "dir /b",
-         "aggregated_output": "main.cpp\n", "exit_code": 0, "status": "completed"}})
-    out({"type": "item.completed", "item": {"id": "item_2", "type": "file_change", "status": "completed",
-         "changes": [{"path": "src/main.cpp", "kind": "update"}]}})
-text = "All done." + (" Resumed " + resume + "." if resume else "")
-if images:
-    text += " Images: " + ", ".join("%s %d bytes" % (os.path.basename(p), os.path.getsize(p)) for p in images) + "."
-if "cannot read PDFs" in prompt:
-    text += " A PDF was named."
-out({"type": "item.updated", "item": {"id": "item_3", "type": "agent_message", "text": "All"}})
-out({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": text}})
-out({"type": "turn.completed", "usage": {"input_tokens": 120, "cached_input_tokens": 80, "output_tokens": 15,
-     "reasoning_output_tokens": 5}})
+def read():
+    line = sys.stdin.readline()
+    return json.loads(line) if line else None
+
+
+assert sys.argv[1:] == ["app-server"], sys.argv
+thread_id = "thread-1"
+number = 0
+session_grant = False
+resumed = False
+
+while request := read():
+    method = request["method"]
+    params = request.get("params", {})
+    if method == "initialize":
+        assert params["capabilities"]["experimentalApi"]
+        reply(request, {})
+    elif method == "initialized":
+        pass
+    elif method in ("thread/start", "thread/resume"):
+        resumed = method == "thread/resume"
+        thread_id = params.get("threadId", thread_id)
+        reply(request, {"thread": {"id": thread_id}})
+    elif method == "turn/start":
+        assert params["threadId"] == thread_id
+        number += 1
+        turn_id = f"turn-{number}"
+
+        def event(method, **fields):
+            send({"method": method, "params": {"threadId": thread_id, "turnId": turn_id, **fields}})
+
+        def ask(method, **fields):
+            send({"id": f"approval-{number}", "method": method,
+                  "params": {"threadId": thread_id, "turnId": turn_id, **fields}})
+            answer = read()
+            assert answer["id"] == f"approval-{number}", answer
+            return answer["result"]
+
+        turn = {"id": turn_id, "status": "inProgress"}
+        reply(request, {"turn": turn})
+        event("turn/started", turn=turn)
+        input_items = params["input"]
+        prompt = "\n".join(item["text"] for item in input_items if item["type"] == "text")
+        images = [item["path"] for item in input_items if item["type"] == "localImage"]
+        sandbox = params["sandboxPolicy"]
+        workspace = sandbox["type"] == "workspaceWrite"
+        assert workspace or sandbox["type"] == "readOnly", sandbox
+        reasoning = "sandbox=" + ("workspace-write" if workspace else "read-only")
+        if sandbox["networkAccess"]:
+            reasoning += " +network"
+        item = {"id": "reasoning", "type": "reasoning", "summary": [reasoning]}
+        event("item/completed", item=item)
+
+        if "run" in prompt:
+            item = {"id": "command", "type": "commandExecution", "command": "dir /b", "status": "inProgress"}
+            event("item/started", item=item)
+            command_allowed = True
+            if params["approvalPolicy"] == "on-request":
+                approval = ask("item/commandExecution/requestApproval", itemId="command",
+                               cwd=params["cwd"], availableDecisions=["accept", "decline"])
+                command_allowed = approval["decision"] == "accept"
+            if command_allowed:
+                item.update(aggregatedOutput="main.cpp\n", exitCode=0, status="completed")
+            else:
+                item.update(status="declined")
+            event("item/completed", item=item)
+
+            item = {"id": "patch", "type": "fileChange", "status": "inProgress",
+                    "changes": [{"path": "src/main.cpp", "kind": {"type": "update"}}]}
+            if "file approval" in prompt:
+                event("item/started", item=item)
+                approval = ask("item/fileChange/requestApproval", itemId="patch", reason="Need to patch the file")
+                item["status"] = "completed" if approval["decision"] == "accept" else "declined"
+            else:
+                item["status"] = "completed"
+            event("item/completed", item=item)
+
+        text = "All done."
+        if resumed:
+            text += f" Resumed {thread_id}."
+        if images:
+            text += " Images: " + ", ".join(f"{os.path.basename(p)} {os.path.getsize(p)} bytes" for p in images) + "."
+        if "cannot read PDFs" in prompt:
+            text += " A PDF was named."
+        if "request folder" in prompt:
+            if not session_grant:
+                path = sandbox["writableRoots"][-1]
+                requested = {"fileSystem": {"read": None, "write": [path]}, "network": None}
+                response = ask("item/permissions/requestApproval", itemId="folder", cwd=params["cwd"],
+                               permissions=requested, reason="Need a writable folder")
+                assert response["permissions"] in ({}, {"fileSystem": requested["fileSystem"]}), response
+                session_grant = bool(response["permissions"]) and response["scope"] == "session"
+                text += " Session granted." if session_grant else " Turn only." if response["permissions"] else " Denied."
+            else:
+                text += " Session grant retained."
+        if "wait for steer" in prompt or "wait for stop" in prompt:
+            followup = read()
+            assert followup["params"]["threadId"] == thread_id
+            if "wait for stop" in prompt:
+                assert followup["method"] == "turn/interrupt"
+                assert followup["params"]["turnId"] == turn_id
+                reply(followup, {})
+                event("turn/completed", turn={"id": turn_id, "status": "interrupted"})
+                continue
+            assert followup["method"] == "turn/steer"
+            assert followup["params"]["expectedTurnId"] == turn_id
+            if "reject steer" in prompt:
+                send({"id": followup["id"], "error": {"code": -32600, "message": "No active turn"}})
+            else:
+                reply(followup, {"turnId": turn_id})
+                text += " Steered: " + followup["params"]["input"][0]["text"]
+        event("item/agentMessage/delta", itemId="answer", delta="All")
+        event("item/completed", item={"id": "answer", "type": "agentMessage", "text": text})
+        event("thread/tokenUsage/updated", tokenUsage={
+            "last": {"inputTokens": 90, "cachedInputTokens": 70, "outputTokens": 6, "reasoningOutputTokens": 2},
+            "total": {"inputTokens": 590, "cachedInputTokens": 470, "outputTokens": 106, "reasoningOutputTokens": 32}})
+        event("thread/tokenUsage/updated", tokenUsage={
+            "last": {"inputTokens": 30, "cachedInputTokens": 10, "outputTokens": 14, "reasoningOutputTokens": 3},
+            "total": {"inputTokens": 620, "cachedInputTokens": 480, "outputTokens": 120, "reasoningOutputTokens": 35}})
+        event("turn/completed", turn={"id": turn_id, "status": "completed"})
+    else:
+        raise AssertionError(request)

@@ -61,6 +61,7 @@ struct ApprovalRequest {
     std::string what;     // the command, or what the action does
     wxString yesLabel;    // "&Run"
     wxString noLabel;     // "&Don't run"
+    wxString rememberLabel = "Allow &everything without asking for the rest of this conversation";
 };
 bool AskToAllow(wxWindow* parent, const ApprovalRequest& request, bool& allowAll);
 

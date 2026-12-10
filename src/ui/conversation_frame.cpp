@@ -850,6 +850,7 @@ bool ConversationFrame::StartTurn(bool compactOnly) {
     turn.webTools = m_conv.type != ConversationType::Computer && m_conv.settings.webTools.value_or(g.webTools);
     turn.maxSteps = g.maxToolSteps;
     turn.toolContext.root = m_conv.folder;
+    turn.codexWritableFolders = m_conv.settings.codexWritableFolders;
     turn.toolContext.commandApproval = m_conv.settings.commandApproval.empty() ? g.commandApproval : m_conv.settings.commandApproval;
     turn.agentMode = provider.kind == "claude_code" ? m_conv.settings.agentMode : std::string();
     if (m_conv.type == ConversationType::Computer) {
@@ -1272,6 +1273,27 @@ void ConversationFrame::OnApproveCommand(const std::string& what, bool isCommand
     if (isCommand) SetStatus(yes ? "Running " + U(OneLine(what, 80)) : wxString("Command declined"));
     else SetStatus(yes ? "Allowed" : "Declined");
     answer(yes);
+}
+
+void ConversationFrame::OnApprovePermission(const std::string& what, bool sessionOption,
+                                            std::function<void(PermissionDecision)> answer) {
+    if (EffectiveApproval() == "deny") {
+        answer(PermissionDecision::Deny);
+        return;
+    }
+    EventContext ctx = MakeContext();
+    ctx.Set("summary", what).Set("tool", what);
+    NotifyEvent(EventId::ApprovalNeeded, ctx, &m_conv.settings);
+    if (IsIconized()) Iconize(false);
+    Raise();
+    ApprovalRequest request{"Codex approval", "Allow Codex to proceed?", "&Details:", what,
+                            sessionOption ? "&Allow access" : "&Allow once", "&Deny",
+                            sessionOption ? "Keep this access for the Codex &session" : ""};
+    bool session = false;
+    bool allowed = AskToAllow(this, request, session);
+    SetStatus(allowed ? "Allowed" : "Declined");
+    answer(!allowed ? PermissionDecision::Deny : session ? PermissionDecision::AllowSession
+                                                          : PermissionDecision::AllowOnce);
 }
 
 void ConversationFrame::OnAskQuestions(const std::vector<AgentQuestion>& questions,
@@ -1917,6 +1939,13 @@ wxString ConversationFrame::PermissionName(const std::string& key) const {
         if (key == "auto") return "Auto (Claude Code decides what needs asking)";
         if (key == "dontAsk") return "Don't ask (refuse what is not allowed already)";
         if (key == "bypassPermissions") return "Allow everything (bypass permissions)";
+    }
+    ProviderConfig provider;
+    std::string model, error;
+    if (m_conv.type == ConversationType::Code && ResolveModel(provider, model, error) && provider.kind == "codex") {
+        if (key == "ask") return "Ask for additional access";
+        if (key == "auto") return "Stay in the workspace sandbox";
+        if (key == "deny") return "Read-only sandbox";
     }
     bool computer = m_conv.type == ConversationType::Computer;
     if (key == "ask") return computer ? "Ask before each action" : "Ask each time";

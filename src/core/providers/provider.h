@@ -179,6 +179,7 @@ struct ActivityEvent {
 struct AgentTurn {
     ChatRequest request;          // the history; the last message is the new one
     std::string folder;           // where it works (code conversations)
+    std::vector<std::string> codexWritableFolders;
     bool tools = false;           // false: a plain chat, no tools
     bool webTools = false;        // a chat may still search the web and read pages
     std::string approval = "ask"; // "ask", "auto", "deny"
@@ -210,6 +211,8 @@ struct AgentQuestion {
     bool multiSelect = false;  // any number of the options, not just one
 };
 
+enum class PermissionDecision { Deny, AllowOnce, AllowSession };
+
 struct AgentCallbacks : StreamCallbacks {
     // A finished assistant message or tool result, in order.
     std::function<void(Message&)> onMessage;
@@ -217,6 +220,7 @@ struct AgentCallbacks : StreamCallbacks {
     std::function<void(const ToolCall& call, const std::string& description)> onToolRunning;
     // Whether to allow a tool the agent asks permission for (blocks).
     std::function<bool(const std::string& description, bool isCommand)> approve;
+    std::function<PermissionDecision(const std::string& description, bool sessionOption)> approvePermission;
     // Questions for the user (blocks): false if they chose not to answer;
     // otherwise one answer per question (labels joined by ", ", or their own words).
     std::function<bool(const std::vector<AgentQuestion>& questions, std::vector<std::string>& answers)> askQuestions;
@@ -224,6 +228,7 @@ struct AgentCallbacks : StreamCallbacks {
     std::function<void(const std::vector<std::pair<std::string, std::string>>& limits, const std::string& summary)> onLimits;
     // Messages the user sent meanwhile, for agents that take them while working.
     std::function<std::vector<Message>()> takeQueued;
+    std::function<void(std::vector<Message>)> restoreQueued;
     std::function<void(Message&)> onQueuedDelivered;
     // A note for the conversation (the agent compacted its context, ...).
     std::function<void(Message&)> onNote;

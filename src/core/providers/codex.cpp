@@ -1,14 +1,12 @@
-// The Codex CLI as a provider: `codex exec --json`, prompt on standard input.
-// Codex cannot ask for approval in this mode, so code conversations run in its
-// workspace-write sandbox (edits inside the folder; the network too, unless the
-// provider's setting turns it off) and chats in read-only. Commands it runs are stored as run_command calls with their
-// output and exit code, like FastChat's own.
+// Codex App Server over JSON-RPC on standard input and output.
 
 #include "core/providers/provider_impl.h"
 #include "core/platform.h"
 #include "core/util.h"
+#include "version.h"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -18,6 +16,103 @@ namespace {
 std::string Str(const json& j, const char* key) {
     auto it = j.find(key);
     return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+json Object(const json& value, const char* key) {
+    auto it = value.find(key);
+    return it != value.end() && it->is_object() ? *it : json::object();
+}
+
+bool SendRpc(ChildProcess& child, const json& message) {
+    return child.Write(JsonDump(message) + "\n");
+}
+
+bool Request(ChildProcess& child, int id, const char* method, const json& params) {
+    return SendRpc(child, {{"id", id}, {"method", method}, {"params", params}});
+}
+
+json StartupRequest(ChildProcess& child, int id, const char* method, const json& params,
+                    const std::atomic<bool>* cancel, std::string& error) {
+    if (Request(child, id, method, params)) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        std::string line;
+        while ((!cancel || !cancel->load()) && std::chrono::steady_clock::now() < deadline) {
+            auto read = child.ReadLine(line, 100);
+            if (read == ChildProcess::Read::End) break;
+            if (read != ChildProcess::Read::Line) continue;
+            json reply = json::parse(line, nullptr, false);
+            if (!reply.is_object() || !reply.contains("id")) continue;
+            if (reply.contains("method")) {
+                SendRpc(child, {{"id", reply["id"]}, {"error", {{"code", -32601}, {"message", "Unsupported request during startup"}}}});
+            } else if (reply["id"] == id) {
+                error = Str(Object(reply, "error"), "message");
+                return Object(reply, "result");
+            }
+        }
+    }
+    error = std::string("Codex did not answer ") + method;
+    return json::object();
+}
+
+class CodexInput {
+public:
+    ~CodexInput() {
+        std::error_code ec;
+        if (!m_folder.empty()) std::filesystem::remove_all(PathFromUtf8(m_folder), ec);
+    }
+
+    json Make(std::string text, const std::vector<ImageData>& files) {
+        json input = json::array();
+        for (const auto& file : files) {
+            if (file.IsPdf()) {
+                text += "\n\n[" + (file.name.empty() ? std::string("A PDF") : file.name) +
+                        " was attached, but Codex cannot read PDFs.]";
+                continue;
+            }
+            if (m_folder.empty()) {
+                m_folder = JoinPath(JoinPath(GetDataDir(), "agent-images"), NewId());
+                std::error_code ec;
+                std::filesystem::create_directories(PathFromUtf8(m_folder), ec);
+            }
+            std::string ext = file.mediaType == "image/png" ? ".png" : file.mediaType == "image/gif" ? ".gif"
+                              : file.mediaType == "image/webp" ? ".webp" : ".jpg";
+            std::string path = JoinPath(m_folder, "image" + std::to_string(++m_count) + ext);
+            if (WriteFileText(path, Base64Decode(file.base64))) {
+                input.push_back({{"type", "localImage"}, {"path", path}});
+            } else {
+                text += "\n\n[FastChat could not prepare the attached image " + file.name + ".]";
+            }
+        }
+        input.insert(input.begin(), json{{"type", "text"}, {"text", text}});
+        return input;
+    }
+
+private:
+    std::string m_folder;
+    int m_count = 0;
+};
+
+std::string PermissionDetails(const json& permissions) {
+    std::string details;
+    const json fs = Object(permissions, "fileSystem");
+    for (const char* mode : {"read", "write"}) {
+        if (!fs.contains(mode) || !fs[mode].is_array()) continue;
+        for (const auto& path : fs[mode]) {
+            if (path.is_string()) details += std::string("\n") + mode + ": " + path.get<std::string>();
+        }
+    }
+    if (fs.contains("entries") && fs["entries"].is_array()) {
+        for (const auto& entry : fs["entries"]) {
+            const json path = Object(entry, "path");
+            std::string target = Str(path, "path");
+            if (target.empty()) target = Str(path, "pattern");
+            if (target.empty()) target = JsonDump(path);
+            details += "\n" + Str(entry, "access") + ": " + target;
+        }
+    }
+    auto network = permissions.find("network");
+    if (network != permissions.end() && !network->is_null()) details += "\nNetwork: " + JsonDump(*network);
+    return details;
 }
 
 class CodexProvider : public Provider {
@@ -106,6 +201,14 @@ public:
         info.ok = true;
         return info;
     }
+
+private:
+    std::unique_ptr<ChildProcess> m_server;
+    std::string m_session;
+    json m_sandbox;
+    std::string m_folder;
+    std::string m_approval;
+    int m_nextRequest = 0;
 };
 
 ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& callbacks, const std::atomic<bool>* cancel) {
@@ -117,70 +220,104 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
     }
     std::string folder = turn.tools && !turn.folder.empty() ? turn.folder : AgentChatFolder();
     const ChatRequest& req = turn.request;
-    std::vector<std::string> argv = {program, "exec", "--json", "--skip-git-repo-check", "-C", folder, "--sandbox",
-                                     turn.tools && turn.approval != "deny" ? "workspace-write" : "read-only"};
-    if (turn.tools && turn.approval != "deny" && CodexNetworkAccess(m_config)) {
-        // Edits stay inside the folder; commands may reach the network.
-        argv.push_back("-c");
-        argv.push_back("sandbox_workspace_write.network_access=true");
-    }
-    if (!req.model.empty() && req.model != "default") {
-        argv.push_back("-m");
-        argv.push_back(req.model);
-    }
-    if (!req.reasoningEffort.empty()) {
-        std::string effort = req.reasoningEffort == "none" ? "minimal" : req.reasoningEffort == "max" ? "xhigh" : req.reasoningEffort;
-        argv.push_back("-c");
-        argv.push_back("model_reasoning_effort=" + effort);
-    }
-    if (!turn.resumeSession.empty()) {
-        argv.push_back("resume");
-        argv.push_back(turn.resumeSession);
-    }
-    // Attached images go as files (--image, for exec and exec resume alike);
-    // Codex reads no PDFs, so those are only named in the prompt.
-    struct RemoveFolder {
-        std::string path;
-        ~RemoveFolder() {
-            std::error_code ec;
-            if (!path.empty()) std::filesystem::remove_all(PathFromUtf8(path), ec);
-        }
-    } images;
-    std::string unsent;
-    int count = 0;
-    for (const auto& f : AgentAttachments(turn)) {
-        if (f.IsPdf()) {
-            unsent += "\n\n[" + (f.name.empty() ? std::string("A PDF") : f.name) + " was attached, but Codex cannot read PDFs.]";
-            continue;
-        }
-        if (images.path.empty()) {
-            images.path = JoinPath(JoinPath(GetDataDir(), "agent-images"), NewId());
-            std::error_code ec;
-            std::filesystem::create_directories(PathFromUtf8(images.path), ec);
-        }
-        std::string ext = f.mediaType == "image/png" ? ".png" : f.mediaType == "image/gif" ? ".gif" : f.mediaType == "image/webp" ? ".webp" : ".jpg";
-        std::string path = JoinPath(images.path, "image" + std::to_string(++count) + ext);
-        if (WriteFileText(path, Base64Decode(f.base64))) {
-            argv.push_back("--image");
-            argv.push_back(path);
-        }
-    }
-    argv.push_back("-");  // the prompt comes on standard input
-    std::vector<std::pair<std::string, std::string>> env;
-    if (!m_config.apiKey.empty()) env.emplace_back("CODEX_API_KEY", m_config.apiKey);
-
-    ChildProcess child;
-    std::string error;
-    if (!child.Start(argv, folder, env, error)) {
-        result.error = error;
+    bool writable = turn.tools && turn.approval != "deny";
+    std::error_code pathError;
+    auto absoluteFolder = std::filesystem::absolute(PathFromUtf8(folder), pathError);
+    if (pathError) {
+        result.error = "Could not resolve Codex's working folder: " + folder;
         return result;
     }
-    std::string prompt = AgentPrompt(turn) + unsent;
-    if (!Trim(req.systemPrompt).empty()) prompt = "Instructions: " + req.systemPrompt + "\n\n" + prompt;
-    child.Write(prompt);
-    child.CloseStdin();
+    folder = PathToUtf8(absoluteFolder.lexically_normal());
+    json sandbox = {{"type", writable ? "workspaceWrite" : "readOnly"},
+                    {"networkAccess", writable && CodexNetworkAccess(m_config)}};
+    if (writable) {
+        json roots = json::array({folder});
+        for (const auto& path : turn.codexWritableFolders) {
+            auto root = PathFromUtf8(path);
+            if (!root.is_absolute() || path.find('\0') != std::string::npos) {
+                result.error = "Additional Codex writable folders must use absolute paths: " + path;
+                return result;
+            }
+            roots.push_back(PathToUtf8(root.lexically_normal()));
+        }
+        sandbox["writableRoots"] = std::move(roots);
+        sandbox["excludeTmpdirEnvVar"] = false;
+        sandbox["excludeSlashTmp"] = false;
+    }
+    const char* approval = writable && turn.approval == "ask" ? "on-request" : "never";
+    // Clear live session grants when the selected workspace or policy changes.
+    if (m_session != turn.resumeSession || m_folder != folder || m_sandbox != sandbox || m_approval != approval) {
+        m_server.reset();
+    }
 
-    std::string session = turn.resumeSession;
+    auto failure = [&]() {
+        result.cancelled = cancel && cancel->load();
+        if (m_server && !result.cancelled) {
+            std::string err = Trim(SanitizeUtf8(m_server->Stderr()));
+            result.errorDetails = "Program: " + program + "\nCodex App Server error output:\n" +
+                                  (err.empty() ? "(nothing)" : TruncateUtf8(err, 4000)) + "\n";
+        }
+        m_server.reset();
+        m_session.clear();
+        return result;
+    };
+
+    if (!m_server) {
+        m_session.clear();
+        m_nextRequest = 0;
+        m_server = std::make_unique<ChildProcess>();
+        std::vector<std::pair<std::string, std::string>> env;
+        if (!m_config.apiKey.empty()) env.emplace_back("CODEX_API_KEY", m_config.apiKey);
+        if (!m_server->Start({program, "app-server"}, folder, env, result.error)) return failure();
+
+        StartupRequest(*m_server, ++m_nextRequest, "initialize",
+                       {{"clientInfo", {{"name", "fastchat"}, {"version", APP_VERSION}}},
+                        {"capabilities", {{"experimentalApi", true}, {"requestAttestation", false}}}}, cancel, result.error);
+        if (!result.error.empty()) return failure();
+        if (!SendRpc(*m_server, {{"method", "initialized"}})) {
+            result.error = "Could not initialize Codex App Server.";
+            return failure();
+        }
+
+        json params = {{"cwd", folder}, {"approvalPolicy", approval}, {"approvalsReviewer", "user"},
+                       {"sandbox", writable ? "workspace-write" : "read-only"}};
+        if (writable && turn.approval == "ask") params["config"] = {{"features.request_permissions_tool", true}};
+        if (!req.model.empty() && req.model != "default") params["model"] = req.model;
+        const char* method = "thread/start";
+        if (!turn.resumeSession.empty()) {
+            method = "thread/resume";
+            params["threadId"] = turn.resumeSession;
+            params["excludeTurns"] = true;
+        }
+        json opened = StartupRequest(*m_server, ++m_nextRequest, method, params, cancel, result.error);
+        m_session = Str(Object(opened, "thread"), "id");
+        if (!result.error.empty() || m_session.empty()) {
+            if (result.error.empty()) result.error = "Codex did not return a thread ID.";
+            return failure();
+        }
+        m_folder = folder;
+        m_sandbox = sandbox;
+        m_approval = approval;
+    }
+    ChildProcess& child = *m_server;
+    const std::string session = m_session;
+
+    CodexInput attachments;
+    std::string prompt = AgentPrompt(turn);
+    if (!Trim(req.systemPrompt).empty()) prompt = "Instructions: " + req.systemPrompt + "\n\n" + prompt;
+    json start = {{"threadId", session}, {"cwd", folder}, {"sandboxPolicy", sandbox},
+                  {"approvalPolicy", approval}, {"approvalsReviewer", "user"},
+                  {"input", attachments.Make(prompt, AgentAttachments(turn))}};
+    if (!req.model.empty() && req.model != "default") start["model"] = req.model;
+    if (!req.reasoningEffort.empty()) {
+        start["effort"] = req.reasoningEffort == "none" ? "minimal" :
+                          req.reasoningEffort == "max" ? "xhigh" : req.reasoningEffort;
+    }
+    const int startId = ++m_nextRequest;
+    if (!Request(child, startId, "turn/start", start)) {
+        result.error = "Could not send the turn to Codex.";
+        return failure();
+    }
     std::string reasoning;          // reasoning items go with the next message
     std::map<std::string, size_t> streamed;  // agent_message id -> characters already sent
     std::set<std::string> startedCommands;
@@ -220,27 +357,157 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
         post(t);
     };
 
+    std::string turnId;
+    bool interruptSent = false;
+    bool steerRejected = false;
+    int steerId = 0;
+    std::vector<Message> steering;
+    std::map<std::string, json> proposedItems;
+    json usageBeforeTurn;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    auto nextSteerCheck = std::chrono::steady_clock::now();
     std::string line;
-    for (;;) {
-        if (cancel && cancel->load()) {
-            child.Kill();
+    while (!finished || steerId) {
+        const auto now = std::chrono::steady_clock::now();
+        if (cancel && cancel->load() && !interruptSent) {
             result.cancelled = true;
+            if (turnId.empty() || !Request(child, ++m_nextRequest, "turn/interrupt",
+                                           {{"threadId", session}, {"turnId", turnId}})) break;
+            interruptSent = true;
+            deadline = now + std::chrono::seconds(3);
+        }
+        if (now >= deadline && (interruptSent || turnId.empty() || steerId)) {
+            if (!interruptSent) result.error = "Codex App Server did not respond in time.";
             break;
         }
+        if (now >= nextSteerCheck && !interruptSent && !finished && !turnId.empty() && !steerId &&
+            !steerRejected && callbacks.takeQueued && callbacks.restoreQueued && callbacks.onQueuedDelivered) {
+            nextSteerCheck = now + std::chrono::milliseconds(100);
+            steering = callbacks.takeQueued();
+            if (!steering.empty()) {
+                AgentTurn extra;
+                extra.request.messages = steering;
+                extra.resumeSession = session;
+                steerId = ++m_nextRequest;
+                deadline = now + std::chrono::seconds(30);
+                if (!Request(child, steerId, "turn/steer",
+                             {{"threadId", session}, {"expectedTurnId", turnId},
+                              {"input", attachments.Make(AgentPrompt(extra), AgentAttachments(extra))}})) break;
+            }
+        }
         ChildProcess::Read r = child.ReadLine(line, 100);
-        if (r == ChildProcess::Read::Timeout) continue;
         if (r == ChildProcess::Read::End) break;
+        if (r == ChildProcess::Read::Timeout) continue;
         json ev = json::parse(line, nullptr, false);
         if (!ev.is_object()) continue;
-        std::string type = Str(ev, "type");
-        if (type == "thread.started") {
-            session = Str(ev, "thread_id");
-        } else if (type == "item.started" || type == "item.updated" || type == "item.completed") {
-            const json& item = ev.value("item", json::object());
+        std::string type = Str(ev, "method");
+        if (type.empty() && ev.contains("id")) {
+            const json& id = ev["id"];
+            if (id == startId) {
+                if (ev.contains("error")) {
+                    result.error = Str(Object(ev, "error"), "message");
+                    if (result.error.empty()) result.error = "Codex rejected the turn.";
+                    break;
+                }
+                turnId = Str(Object(Object(ev, "result"), "turn"), "id");
+            } else if (steerId && id == steerId) {
+                steerId = 0;
+                if (ev.contains("error")) {
+                    callbacks.restoreQueued(std::move(steering));
+                    steerRejected = true;
+                } else {
+                    flush();
+                    for (auto& message : steering) callbacks.onQueuedDelivered(message);
+                }
+                steering.clear();
+            }
+            continue;
+        }
+        const json params = Object(ev, "params");
+        const std::string eventThread = Str(params, "threadId");
+        const std::string eventTurn = Str(params, "turnId");
+        bool matches = eventThread == session && (turnId.empty() || eventTurn.empty() || eventTurn == turnId);
+        if (ev.contains("id")) {
+            json reply;
+            bool mayApprove = matches && writable && turn.approval == "ask" &&
+                              !interruptSent && callbacks.approvePermission;
+            if (type == "item/permissions/requestApproval") {
+                const json requested = Object(params, "permissions");
+                std::string details = PermissionDetails(requested);
+                PermissionDecision decision = PermissionDecision::Deny;
+                if (mayApprove && !details.empty()) {
+                    decision = callbacks.approvePermission("Codex requests additional permissions." + details +
+                                                           "\nWorking folder: " + Str(params, "cwd") +
+                                                           "\n" + Str(params, "reason"), true);
+                }
+                json granted = json::object();
+                if (decision != PermissionDecision::Deny) {
+                    for (const char* key : {"fileSystem", "network"}) {
+                        if (requested.contains(key) && !requested[key].is_null()) granted[key] = requested[key];
+                    }
+                }
+                reply = {{"result", {{"permissions", granted},
+                                     {"scope", decision == PermissionDecision::AllowSession ? "session" : "turn"}}}};
+            } else if (type == "item/commandExecution/requestApproval" || type == "item/fileChange/requestApproval") {
+                const bool command = type == "item/commandExecution/requestApproval";
+                std::string details = Str(params, "reason");
+                const json network = Object(params, "networkApprovalContext");
+                const json proposed = proposedItems[Str(params, "itemId")];
+                bool identified = false;
+                if (!network.empty()) {
+                    details += "\nNetwork destination: " + Str(network, "host") + " (" + Str(network, "protocol") + ")";
+                    identified = !Str(network, "host").empty();
+                } else if (command) {
+                    std::string cmd = Str(params, "command");
+                    if (cmd.empty()) cmd = Str(proposed, "command");
+                    std::string cwd = Str(params, "cwd");
+                    if (cwd.empty()) cwd = Str(proposed, "cwd");
+                    details += "\nCommand: " + cmd + "\nWorking folder: " + cwd;
+                    details += PermissionDetails(Object(params, "additionalPermissions"));
+                    identified = !cmd.empty() && Str(params, "kind") != "writeStdin";
+                } else {
+                    std::string root = Str(params, "grantRoot");
+                    if (!root.empty()) details += "\nWritable folder: " + root;
+                    for (const auto& change : proposed.value("changes", json::array())) {
+                        details += "\n" + Str(Object(change, "kind"), "type") + ": " + Str(change, "path");
+                        std::string destination = Str(Object(change, "kind"), "move_path");
+                        if (!destination.empty()) details += " -> " + destination;
+                        identified = true;
+                    }
+                    identified = identified || !root.empty();
+                }
+                auto available = params.find("availableDecisions");
+                auto supports = [&](const char* decision) {
+                    return available == params.end() || !available->is_array() ||
+                           std::find(available->begin(), available->end(), decision) != available->end();
+                };
+                bool allowed = mayApprove && identified && supports("accept") &&
+                               callbacks.approvePermission(Trim(details), false) == PermissionDecision::AllowOnce;
+                reply = {{"result", {{"decision", allowed ? "accept" : supports("decline") ? "decline" : "cancel"}}}};
+            } else {
+                reply = {{"error", {{"code", -32601}, {"message", "FastChat does not support this Codex request"}}}};
+            }
+            reply["id"] = ev["id"];
+            if (!SendRpc(child, reply)) break;
+            continue;
+        }
+        if (!matches) continue;
+        if (type == "turn/started") {
+            turnId = Str(Object(params, "turn"), "id");
+        } else if (type == "item/agentMessage/delta") {
+            std::string delta = Str(params, "delta");
+            streamed[Str(params, "itemId")] += delta.size();
+            if (callbacks.onText) callbacks.onText(delta);
+        } else if (type == "item/started" || type == "item/completed") {
+            const json& item = Object(params, "item");
             std::string itype = Str(item, "type");
             std::string id = Str(item, "id");
-            bool done = type == "item.completed";
-            if (itype == "agent_message") {
+            bool done = type == "item/completed";
+            if (itype == "commandExecution" || itype == "fileChange") {
+                if (done) proposedItems.erase(id);
+                else proposedItems[id] = item;
+            }
+            if (itype == "agentMessage") {
                 std::string text = Str(item, "text");
                 size_t& sent = streamed[id];
                 if (text.size() > sent && callbacks.onText) callbacks.onText(text.substr(sent));
@@ -256,81 +523,94 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
                 }
             } else if (itype == "reasoning") {
                 if (done) {
-                    std::string text = Str(item, "text");
-                    if (callbacks.onReasoning) callbacks.onReasoning(text);
-                    reasoning += (reasoning.empty() ? "" : "\n\n") + text;
+                    const auto summary = item.value("summary", std::vector<std::string>{});
+                    for (const auto& text : summary) {
+                        if (callbacks.onReasoning) callbacks.onReasoning(text);
+                        reasoning += (reasoning.empty() ? "" : "\n\n") + text;
+                    }
                 }
-            } else if (itype == "command_execution") {
+            } else if (itype == "commandExecution") {
                 std::string command = Str(item, "command");
-                if (type == "item.started") {
+                if (type == "item/started") {
                     startedCommands.insert(id);
                     ToolCall call = assistantWithCall(id, "run_command", {{"command", command}});
                     if (callbacks.onToolRunning) callbacks.onToolRunning(call, "Run: " + OneLine(command, 200));
                 } else if (done) {
                     std::string status = Str(item, "status");
-                    std::string output = Str(item, "aggregated_output");
-                    int64_t code = item.contains("exit_code") && item["exit_code"].is_number() ? item["exit_code"].get<int64_t>() : -1;
+                    std::string output = Str(item, "aggregatedOutput");
+                    int64_t code = item.contains("exitCode") && item["exitCode"].is_number() ? item["exitCode"].get<int64_t>() : -1;
                     if (status == "declined") output += "\n(Codex's sandbox declined this command.)";
                     if (code >= 0) output += "\nExit code: " + std::to_string(code);
-                    bool failed = status == "failed" || status == "declined" || code > 0;
+                    bool failed = status != "completed" || code > 0;
                     // A command Codex reports only when finished still needs its call.
                     if (!startedCommands.count(id)) assistantWithCall(id, "run_command", {{"command", command}});
                     toolResult(id, "run_command", output, failed,
                                "Ran " + OneLine(command, 80) + (code >= 0 ? ", exit code " + std::to_string(code) : ""));
                 }
-            } else if (itype == "file_change" && done) {
+            } else if (itype == "fileChange" && done) {
                 std::string list, summary;
                 int count = 0;
                 for (const auto& c : item.value("changes", json::array())) {
-                    list += Str(c, "kind") + ": " + Str(c, "path") + "\n";
+                    list += Str(Object(c, "kind"), "type") + ": " + Str(c, "path") + "\n";
                     summary += (count++ ? ", " : "") + PathToUtf8(PathFromUtf8(Str(c, "path")).filename());
                 }
                 assistantWithCall(id, "apply_patch", {{"changes", item.value("changes", json::array())}});
-                toolResult(id, "apply_patch", list, Str(item, "status") == "failed", "Changed " + summary);
-            } else if (itype == "mcp_tool_call" && done) {
+                toolResult(id, "apply_patch", list, Str(item, "status") != "completed", "Changed " + summary);
+            } else if (itype == "mcpToolCall" && done) {
                 std::string name = Str(item, "server") + "." + Str(item, "tool");
                 assistantWithCall(id, name, item.value("arguments", json::object()));
                 std::string content = item.contains("result") && !item["result"].is_null() ? JsonDump(item["result"]) : std::string();
                 if (item.contains("error") && item["error"].is_object()) content += Str(item["error"], "message");
                 toolResult(id, name, content, Str(item, "status") == "failed", "Used " + name);
-            } else if (itype == "web_search" && done) {
+            } else if (itype == "webSearch" && done) {
                 std::string query = Str(item, "query");
                 assistantWithCall(id, "web_search", {{"query", query}});
                 toolResult(id, "web_search", item.contains("results") ? JsonDump(item["results"]) : std::string(), false,
                            "Searched the web for " + query);
             }
-        } else if (type == "turn.completed") {
-            const json& u = ev.value("usage", json::object());
-            result.usage.cachedInputTokens = u.value("cached_input_tokens", int64_t{0});
-            result.usage.cacheWriteTokens = u.value("cache_write_input_tokens", int64_t{0});
-            result.usage.inputTokens = u.value("input_tokens", int64_t{0});
-            result.usage.outputTokens = u.value("output_tokens", int64_t{0}) + u.value("reasoning_output_tokens", int64_t{0});
-            result.usage.reasoningTokens = u.value("reasoning_output_tokens", int64_t{0});
-            if (hasPending) pending.usage = result.usage;
-            flush();
+        } else if (type == "thread/tokenUsage/updated") {
+            const json usage = Object(params, "tokenUsage");
+            const json last = Object(usage, "last");
+            const json total = Object(usage, "total");
+            if (usageBeforeTurn.is_null()) usageBeforeTurn = json::object();
+            for (const auto& [key, field] : {
+                     std::pair{"cachedInputTokens", &Usage::cachedInputTokens},
+                     std::pair{"cacheWriteInputTokens", &Usage::cacheWriteTokens},
+                     std::pair{"inputTokens", &Usage::inputTokens},
+                     std::pair{"outputTokens", &Usage::outputTokens},
+                     std::pair{"reasoningOutputTokens", &Usage::reasoningTokens}}) {
+                int64_t count = last.value(key, int64_t{0});
+                if (!total.contains(key)) {
+                    result.usage.*field = count;
+                    continue;
+                }
+                int64_t cumulative = total.value(key, int64_t{0});
+                if (!usageBeforeTurn.contains(key)) usageBeforeTurn[key] = cumulative - count;
+                result.usage.*field = std::max<int64_t>(0, cumulative - usageBeforeTurn.value(key, int64_t{0}));
+            }
+        } else if (type == "turn/completed") {
+            const json completed = Object(params, "turn");
+            if (!turnId.empty() && Str(completed, "id") != turnId) continue;
+            const std::string status = Str(completed, "status");
+            if (status == "interrupted") result.cancelled = true;
+            if (status == "failed") {
+                result.error = Str(Object(completed, "error"), "message");
+                if (result.error.empty()) result.error = "Codex could not finish the turn.";
+            }
             finished = true;
-        } else if (type == "turn.failed") {
-            result.error = Str(ev.value("error", json::object()), "message");
-            if (result.error.empty()) result.error = "Codex could not finish";
-        } else if (type == "error") {
-            result.error = Str(ev, "message");
         }
     }
+    if (!steering.empty()) callbacks.restoreQueued(std::move(steering));
+    if (hasPending) pending.usage = result.usage;
     flush();
-    if (!result.cancelled && child.Wait(5000) < 0) child.Kill();
     result.providerData["codex"] = {{"thread_id", session}};
-    if (result.cancelled) return result;
-    if (!finished && result.error.empty()) {
+    if ((!finished || steerId) && result.error.empty() && !result.cancelled) {
         std::string err = Trim(SanitizeUtf8(child.Stderr()));
-        result.error = err.empty() ? std::string("Codex ended without finishing") : "Codex: " + OneLine(err, 400);
+        result.error = err.empty() ? "Codex ended without finishing the turn." : "Codex: " + OneLine(err, 400);
     }
-    if (!result.error.empty()) {
-        std::string err = Trim(SanitizeUtf8(child.Stderr()));
-        result.errorDetails = "Program: " + program + "\nWhat it wrote to its error output:\n" +
-                              (err.empty() ? std::string("(nothing)") : TruncateUtf8(err, 4000)) + "\n";
-    }
-    if (result.model.empty()) result.model = req.model;
-    result.ok = result.error.empty();
+    if (!result.error.empty() || !finished || steerId) return failure();
+    result.model = req.model;
+    result.ok = !result.cancelled;
     return result;
 }
 

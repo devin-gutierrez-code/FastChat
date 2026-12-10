@@ -36,8 +36,11 @@ bool AskToAllow(wxWindow* parent, const ApprovalRequest& request, bool& allowAll
     sizer->Add(new wxStaticText(&dlg, wxID_ANY, request.boxLabel), 0, wxLEFT | wxRIGHT, 10);
     wxTextCtrl* box = ReadOnlyBox(&dlg, request.what, wxSize(580, 140));
     sizer->Add(box, 1, wxEXPAND | wxALL, 10);
-    auto* all = new wxCheckBox(&dlg, wxID_ANY, "Allow &everything without asking for the rest of this conversation");
-    sizer->Add(all, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    wxCheckBox* all = nullptr;
+    if (!request.rememberLabel.empty()) {
+        all = new wxCheckBox(&dlg, wxID_ANY, request.rememberLabel);
+        sizer->Add(all, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    }
     auto* buttons = new wxBoxSizer(wxHORIZONTAL);
     auto* yes = new wxButton(&dlg, wxID_YES, request.yesLabel);
     auto* no = new wxButton(&dlg, wxID_NO, request.noLabel);
@@ -62,7 +65,7 @@ bool AskToAllow(wxWindow* parent, const ApprovalRequest& request, bool& allowAll
     // Focus on what is asked about, so it is read first.
     box->SetFocus();
     bool allowed = dlg.ShowModal() == wxID_YES;
-    allowAll = allowed && all->GetValue();
+    allowAll = allowed && all && all->GetValue();
     return allowed;
 }
 

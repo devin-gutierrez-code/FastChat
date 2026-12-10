@@ -61,6 +61,27 @@ bool ChatRunner::AskApproval(const std::string& command, bool isCommand) {
     return future.get();
 }
 
+PermissionDecision ChatRunner::AskPermission(const std::string& what, bool sessionOption) {
+    auto promise = std::make_shared<std::promise<PermissionDecision>>();
+    auto answered = std::make_shared<std::atomic<bool>>(false);
+    auto future = promise->get_future();
+    auto answer = [promise, answered](PermissionDecision decision) {
+        if (!answered->exchange(true)) promise->set_value(decision);
+    };
+    std::weak_ptr<ChatRunner> weak = weak_from_this();
+    m_post([weak, what, sessionOption, answer]() {
+        auto self = weak.lock();
+        if (self && self->m_listener && !self->m_cancel)
+            self->m_listener->OnApprovePermission(what, sessionOption, answer);
+        else
+            answer(PermissionDecision::Deny);
+    });
+    while (future.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
+        if (m_cancel) answer(PermissionDecision::Deny);
+    }
+    return future.get();
+}
+
 bool ChatRunner::AskQuestions(const std::vector<AgentQuestion>& questions, std::vector<std::string>& answers) {
     using Reply = std::pair<bool, std::vector<std::string>>;
     auto promise = std::make_shared<std::promise<Reply>>();
@@ -160,6 +181,7 @@ void ChatRunner::RunAgentTurn(ChatTurn turn, Provider& provider) {
     AgentTurn agent;
     agent.request = turn.request;
     agent.folder = turn.toolContext.root;
+    agent.codexWritableFolders = turn.codexWritableFolders;
     agent.tools = turn.tools;
     agent.webTools = turn.webTools;
     agent.approval = turn.toolContext.commandApproval;
@@ -172,6 +194,7 @@ void ChatRunner::RunAgentTurn(ChatTurn turn, Provider& provider) {
     for (int i = static_cast<int>(messages.size()) - 1; i >= 0; i--) {
         const Message& m = messages[i];
         if (m.role == Role::User || IsAgentCompactionNote(m)) continue;
+        if (turn.provider.kind == "codex" && m.role == Role::Tool && m.providerId == turn.provider.id) continue;
         if (m.role == Role::Assistant && m.providerId == turn.provider.id) {
             for (const char* kind : {"claude_code", "codex", "freebuff"}) {
                 if (auto pd = m.providerData.find(kind); pd != m.providerData.end() && pd->is_object()) {
@@ -202,6 +225,9 @@ void ChatRunner::RunAgentTurn(ChatTurn turn, Provider& provider) {
         Post([call, description](ChatListener& l) { l.OnToolRunning(call, description); });
     };
     callbacks.approve = [this](const std::string& what, bool isCommand) { return AskApproval(what, isCommand); };
+    callbacks.approvePermission = [this](const std::string& what, bool sessionOption) {
+        return AskPermission(what, sessionOption);
+    };
     callbacks.askQuestions = [this](const std::vector<AgentQuestion>& questions, std::vector<std::string>& answers) {
         return AskQuestions(questions, answers);
     };
@@ -215,9 +241,12 @@ void ChatRunner::RunAgentTurn(ChatTurn turn, Provider& provider) {
         if (!summary.empty()) AppProviderCache().SetSummary(providerId, summary);
     };
 
-    // Messages sent meanwhile: Claude Code takes them while it works; any left
-    // over (and all of Codex's and Freebuff's) go in a follow-up turn of the same session.
+    // An agent may take queued messages while working. Send any left over in a follow-up turn.
     callbacks.takeQueued = [this]() { return TakeQueued(); };
+    callbacks.restoreQueued = [this](std::vector<Message> messages) {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
+        for (auto it = messages.rbegin(); it != messages.rend(); ++it) m_queue.push_front(std::move(*it));
+    };
     callbacks.onQueuedDelivered = [this](Message& m) {
         m.createdAt = NowSeconds();
         Message copy = m;
@@ -242,10 +271,7 @@ void ChatRunner::RunAgentTurn(ChatTurn turn, Provider& provider) {
         if (!result.ok || result.cancelled || m_cancel) break;
         std::vector<Message> queued = TakeQueued();
         if (queued.empty()) break;
-        for (auto& m : queued) {
-            callbacks.onQueuedDelivered(m);
-            agent.request.messages.push_back(m);
-        }
+        for (auto& m : queued) callbacks.onQueuedDelivered(m);
         for (const char* kind : {"claude_code", "codex", "freebuff"}) {
             if (auto pd = result.providerData.find(kind); pd != result.providerData.end() && pd->is_object()) {
                 for (const char* key : {"session_id", "thread_id"}) {
@@ -254,6 +280,12 @@ void ChatRunner::RunAgentTurn(ChatTurn turn, Provider& provider) {
                     }
                 }
             }
+        }
+        if (turn.provider.kind == "codex" && !agent.resumeSession.empty()) {
+            // The server already has the earlier prompt, including any input it accepted mid-turn.
+            agent.request.messages = std::move(queued);
+        } else {
+            for (auto& m : queued) agent.request.messages.push_back(std::move(m));
         }
     }
     m_running = false;
@@ -270,6 +302,12 @@ void ChatRunner::RunAgentTurn(ChatTurn turn, Provider& provider) {
 }
 
 void ChatRunner::RunTurn(ChatTurn turn) {
+    if (turn.provider.kind == "codex") {
+        if (!m_codex || m_codex->Config() != turn.provider) m_codex = CreateProvider(turn.provider);
+        RunAgentTurn(std::move(turn), *m_codex);
+        return;
+    }
+    m_codex.reset();
     std::unique_ptr<Provider> provider = CreateProvider(turn.provider);
     if (provider->IsAgent()) {
         RunAgentTurn(std::move(turn), *provider);

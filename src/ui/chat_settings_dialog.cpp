@@ -55,6 +55,7 @@ private:
                 m_work.providerId = p;
                 m_work.model = m;
                 UpdateModelLabel();
+                if (m_approval) UpdateCommandChoices();
             }
         });
         UpdateModelLabel();
@@ -109,14 +110,41 @@ private:
                 if (dlg.ShowModal() == wxID_OK) m_folder->SetValue(dlg.GetPath());
             });
 
+            m_writableFolders = new wxListBox(panel, wxID_ANY, wxDefaultPosition, wxSize(-1, 75));
+            for (const auto& path : m_work.codexWritableFolders) m_writableFolders->Append(U(path));
+            s->Add(LabeledRow(panel, "Additional Codex &writable folders:", m_writableFolders), 0, wxEXPAND | wxALL, 6);
+            auto* buttons = new wxBoxSizer(wxHORIZONTAL);
+            auto* add = new wxButton(panel, wxID_ANY, "&Add folder...");
+            auto* remove = new wxButton(panel, wxID_ANY, "&Remove folder");
+            buttons->Add(add, 0, wxRIGHT, 8);
+            buttons->Add(remove);
+            s->Add(buttons, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+            remove->Disable();
+            m_writableFolders->Bind(wxEVT_LISTBOX, [remove](wxCommandEvent&) { remove->Enable(); });
+            add->Bind(wxEVT_BUTTON, [this, remove](wxCommandEvent&) {
+                wxDirDialog dlg(this, "Choose a folder Codex can write to", m_folder->GetValue(), wxDD_DIR_MUST_EXIST);
+                if (dlg.ShowModal() != wxID_OK) return;
+                int index = m_writableFolders->FindString(dlg.GetPath(), true);
+                if (index == wxNOT_FOUND) index = m_writableFolders->Append(dlg.GetPath());
+                m_writableFolders->SetSelection(index);
+                remove->Enable();
+            });
+            remove->Bind(wxEVT_BUTTON, [this, remove](wxCommandEvent&) {
+                int index = m_writableFolders->GetSelection();
+                if (index == wxNOT_FOUND) return;
+                m_writableFolders->Delete(index);
+                if (m_writableFolders->IsEmpty()) {
+                    remove->Disable();
+                    m_writableFolders->SetFocus();
+                } else {
+                    m_writableFolders->SetSelection(std::min(index, static_cast<int>(m_writableFolders->GetCount()) - 1));
+                }
+            });
         }
         if (m_conv.type == ConversationType::Code || m_conv.type == ConversationType::Computer) {
             bool computer = m_conv.type == ConversationType::Computer;
             m_approval = new wxChoice(panel, wxID_ANY);
-            m_approval->Append("Default");
-            m_approval->Append(computer ? "Ask before each action" : "Ask each time");
-            m_approval->Append(computer ? "Act without asking" : "Run without asking");
-            m_approval->Append(computer ? "Only look, never act" : "Never run commands");
+            UpdateCommandChoices();
             const std::string& a = m_work.commandApproval;
             m_approval->SetSelection(a == "ask" ? 1 : a == "auto" ? 2 : a == "deny" ? 3 : 0);
             s->Add(LabeledRow(panel, computer ? "&Actions:" : "&Commands:", m_approval, 0), 0, wxALL, 6);
@@ -134,6 +162,21 @@ private:
             m_modelLabel->SetLabel("Model: " + U(ModelDisplayName(m_work.providerId, m_work.model)) +
                                    (p ? " on " + U(p->name) : wxString(" (provider removed)")));
         }
+    }
+
+    void UpdateCommandChoices() {
+        int selection = m_approval->GetSelection();
+        bool computer = m_conv.type == ConversationType::Computer;
+        const auto& settings = AppSettings();
+        const auto* provider = m_work.providerId.empty() ? settings.DefaultProvider()
+                                                        : settings.FindProvider(m_work.providerId);
+        bool codex = !computer && provider && provider->kind == "codex";
+        m_approval->Clear();
+        m_approval->Append("Default");
+        m_approval->Append(computer ? "Ask before each action" : codex ? "Ask for additional access" : "Ask each time");
+        m_approval->Append(computer ? "Act without asking" : codex ? "Stay in the workspace sandbox" : "Run without asking");
+        m_approval->Append(computer ? "Only look, never act" : codex ? "Read-only sandbox" : "Never run commands");
+        m_approval->SetSelection(std::max(0, selection));
     }
 
     void UpdateEnabled() {
@@ -251,6 +294,10 @@ private:
         if (m_maxTokens->GetValue() > 0) m_work.maxTokens = m_maxTokens->GetValue();
         else m_work.maxTokens.reset();
         if (m_folder) m_conv.folder = S(m_folder->GetValue());
+        if (m_writableFolders) {
+            m_work.codexWritableFolders.clear();
+            for (const auto& path : m_writableFolders->GetStrings()) m_work.codexWritableFolders.push_back(S(path));
+        }
         if (m_approval) {
             static const char* kApproval[] = {"", "ask", "auto", "deny"};
             m_work.commandApproval = kApproval[std::max(0, m_approval->GetSelection())];
@@ -287,6 +334,7 @@ private:
     wxSpinCtrl* m_maxTokens;
     wxChoice* m_webTools = nullptr;
     wxTextCtrl* m_folder = nullptr;
+    wxListBox* m_writableFolders = nullptr;
     wxChoice* m_approval = nullptr;
     wxChoice* m_speechOn;
     wxChoice* m_speakResponses;

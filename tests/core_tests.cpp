@@ -291,7 +291,7 @@ static void TestCodeTools(const std::string& dir) {
     ctx.commandApproval = "auto";
     auto run = [&](const std::string& name, const json& args) { return RunTool({"id", name, args.dump()}, ctx); };
 
-    auto w = run("write_file", {{"path", "src/main.cpp"}, {"content", "int main() {\n    return 0;\n}\n"}});
+    auto w = run("write_file", {{"path", "src/main.cpp"}, {"content", "int main(int argc, char** argv) {\n    return 0;\n}\n"}});
     CHECK(!w.error);
     auto r = run("read_file", {{"path", "src/main.cpp"}});
     CHECK(!r.error);
@@ -678,15 +678,163 @@ static bool PseudoTerminalWorks() {
     return false;
 }
 
+static void TestCodex(const std::string& root) {
+    std::cout << "Codex App Server:\n";
+    const std::string testsDir = PathToUtf8(fs::path(__FILE__).parent_path());
+#ifdef _WIN32
+    const std::string codexProgram = JoinPath(testsDir, "fake_codex.cmd");
+#else
+    const std::string codexProgram = JoinPath(testsDir, "fake_codex.py");
+#endif
+    ProviderConfig codex;
+    codex.id = "cx";
+    codex.kind = "codex";
+    codex.name = "Codex";
+    codex.baseUrl = codexProgram;
+    std::cout << "  codex: command and file change\n";
+    TestListener cx = RunAgentTurn(codex, {}, "Please run the build", true, true, root);
+    if (!cx.error.empty()) std::cerr << "    error: " << cx.error << "\n";
+    CHECK(cx.outcome == ChatListener::Outcome::Done);
+    CHECK(cx.approvals.size() == 1 && cx.approvals[0].find("dir /b") != std::string::npos);
+    CHECK_EQ(cx.messages.size(), size_t{5});  // call, output, change call, change, answer
+    if (cx.messages.size() == 5) {
+        CHECK_EQ(cx.messages[0].toolCalls[0].name, std::string("run_command"));
+        CHECK_EQ(cx.messages[0].reasoning, std::string("sandbox=workspace-write +network"));  // network on by default
+        CHECK(cx.messages[1].content.find("Exit code: 0") != std::string::npos);
+        CHECK(!cx.messages[1].toolError);
+        CHECK_EQ(cx.messages[3].reasoning, std::string("Changed main.cpp"));
+        CHECK_EQ(cx.messages[4].content, std::string("All done."));
+        CHECK_EQ(cx.messages[4].usage.outputTokens, int64_t{20});
+        CHECK_EQ(cx.messages[4].providerData["codex"].value("thread_id", ""), std::string("thread-1"));
+    }
+    std::cout << "  codex: chat and resume\n";
+    TestListener cxChat = RunAgentTurn(codex, cx.messages, "Thanks", false, true, root);
+    CHECK(cxChat.outcome == ChatListener::Outcome::Done);
+    CHECK(cxChat.text.find("Resumed thread-1") != std::string::npos);
+    CHECK(cxChat.messages.size() == 1 && cxChat.messages[0].reasoning == "sandbox=read-only");
+    {
+        TestListener declined = RunAgentTurn(codex, {}, "Please run the build with file approval", true, false, root);
+        CHECK(declined.outcome == ChatListener::Outcome::Done);
+        CHECK(declined.messages.size() == 5 && declined.messages[1].toolError && declined.messages[3].toolError);
+        CHECK(declined.approvals.size() == 2 && declined.approvals[1].find("src/main.cpp") != std::string::npos);
+    }
+
+    std::cout << "  codex: folder grants, steering, and interrupt\n";
+    {
+        const std::string extraFolder = JoinPath(root, "extra writable folder");
+        ConversationSettings settings;
+        settings.codexWritableFolders = {extraFolder};
+        CHECK(ConversationSettingsFromJson(ConversationSettingsToJson(settings)).codexWritableFolders ==
+              settings.codexWritableFolders);
+
+        auto provider = CreateProvider(codex);
+        AgentTurn turn;
+        turn.folder = root;
+        turn.tools = true;
+        turn.codexWritableFolders = settings.codexWritableFolders;
+        turn.request.messages = {UserMessage("request folder")};
+        AgentCallbacks callbacks;
+        std::string text;
+        int requests = 0;
+        callbacks.onText = [&](const std::string& delta) { text += delta; };
+        callbacks.approvePermission = [&](const std::string& details, bool sessionOption) {
+            ++requests;
+            CHECK(sessionOption);
+            CHECK(details.find(extraFolder) != std::string::npos);
+            CHECK(details.find("Need a writable folder") != std::string::npos);
+            return PermissionDecision::AllowSession;
+        };
+        auto result = provider->RunAgent(turn, callbacks, nullptr);
+        CHECK(result.ok && text.find("Session granted.") != std::string::npos);
+        CHECK(requests == 1);
+        if (result.ok) {
+            turn.resumeSession = result.providerData["codex"].value("thread_id", "");
+            text.clear();
+            result = provider->RunAgent(turn, callbacks, nullptr);
+            CHECK(result.ok && text.find("Session grant retained.") != std::string::npos);
+            CHECK(requests == 1);
+        }
+
+        turn.request.messages = {UserMessage("wait for steer")};
+        text.clear();
+        bool queued = true;
+        int delivered = 0;
+        callbacks.takeQueued = [&]() {
+            if (!queued) return std::vector<Message>();
+            queued = false;
+            return std::vector<Message>{UserMessage("use the other folder")};
+        };
+        callbacks.restoreQueued = [&](std::vector<Message>) { queued = true; };
+        callbacks.onQueuedDelivered = [&](Message&) { ++delivered; };
+        result = provider->RunAgent(turn, callbacks, nullptr);
+        CHECK(result.ok && delivered == 1 && !queued);
+        CHECK(text.find("Steered: use the other folder") != std::string::npos);
+
+        turn.request.messages = {UserMessage("wait for stop")};
+        std::atomic<bool> stop{false};
+        callbacks.onReasoning = [&](const std::string&) { stop = true; };
+        result = provider->RunAgent(turn, callbacks, &stop);
+        CHECK(result.cancelled);
+        callbacks.onReasoning = {};
+        turn.request.messages = {UserMessage("request folder")};
+        text.clear();
+        CHECK(provider->RunAgent(turn, callbacks, nullptr).ok);
+        CHECK(text.find("Session grant retained.") != std::string::npos);
+
+        turn.codexWritableFolders.clear();
+        text.clear();
+        callbacks.approvePermission = [&](const std::string& details, bool) {
+            CHECK(details.find(extraFolder) == std::string::npos);
+            return PermissionDecision::AllowOnce;
+        };
+        CHECK(provider->RunAgent(turn, callbacks, nullptr).ok);
+        CHECK(text.find("Turn only.") != std::string::npos);
+    }
+    {
+        ChatTurn late;
+        late.provider = codex;
+        late.request.messages = {UserMessage("wait for steer and reject steer")};
+        TestListener fallback = Drive(late, [](ChatRunner& runner) { runner.Enqueue(UserMessage("Try next turn")); });
+        CHECK(fallback.outcome == ChatListener::Outcome::Done);
+        CHECK(fallback.delivered == 1 && fallback.messages.size() == 3);
+    }
+    // The network turned off in the provider's settings.
+    {
+        ProviderConfig offline = codex;
+        offline.extra["network"] = false;
+        CHECK(!CodexNetworkAccess(offline) && CodexNetworkAccess(codex));
+        TestListener cxOff = RunAgentTurn(offline, {}, "Please run the build", true, true, root);
+        CHECK(!cxOff.messages.empty() && cxOff.messages[0].reasoning == "sandbox=workspace-write");
+    }
+
+    // Images go to Codex as files (and are cleaned up); a PDF is only named.
+    std::cout << "  codex: attachments\n";
+    {
+        ChatTurn cxFiles;
+        cxFiles.provider = codex;
+        Message asked = UserMessage("What is this?");
+        AttachToMessage(asked, {{"chart.png", "image/png", "PNG"}, {"report.pdf", "application/pdf", "%PDF"}});
+        cxFiles.request.messages = {asked};
+        TestListener cf = Drive(cxFiles);
+        CHECK(cf.outcome == ChatListener::Outcome::Done);
+        CHECK(cf.text.find("Images: image1.png 3 bytes.") != std::string::npos);
+        CHECK(cf.text.find("A PDF was named.") != std::string::npos);
+        bool leftOver = false;
+        std::error_code ec;
+        for (fs::directory_iterator d(PathFromUtf8(JoinPath(GetDataDir(), "agent-images")), ec), end; !ec && d != end; d.increment(ec)) {
+            leftOver = true;
+        }
+        CHECK(!leftOver);
+    }
+}
+
 static void TestAgents(const std::string& root) {
     std::string testsDir = PathToUtf8(fs::path(__FILE__).parent_path());
 #ifdef _WIN32
     std::string claudeProgram = JoinPath(testsDir, "fake_claude.cmd");
-    std::string codexProgram = JoinPath(testsDir, "fake_codex.cmd");
     std::string freebuffProgram = JoinPath(testsDir, "fake_freebuff.cmd");
 #else
     std::string claudeProgram = JoinPath(testsDir, "fake_claude.py");
-    std::string codexProgram = JoinPath(testsDir, "fake_codex.py");
     std::string freebuffProgram = JoinPath(testsDir, "fake_freebuff.py");
 #endif
     ProviderConfig claude;
@@ -760,59 +908,7 @@ static void TestAgents(const std::string& root) {
     }
     for (const auto& m : run.messages) CHECK(m.content.find("SUBAGENT") == std::string::npos);
 
-    ProviderConfig codex;
-    codex.id = "cx";
-    codex.kind = "codex";
-    codex.name = "Codex";
-    codex.baseUrl = codexProgram;
-    std::cout << "  codex: command and file change\n";
-    TestListener cx = RunAgentTurn(codex, {}, "Please run the build", true, true, root);
-    if (!cx.error.empty()) std::cerr << "    error: " << cx.error << "\n";
-    CHECK(cx.outcome == ChatListener::Outcome::Done);
-    CHECK_EQ(cx.messages.size(), size_t{5});  // call, output, change call, change, answer
-    if (cx.messages.size() == 5) {
-        CHECK_EQ(cx.messages[0].toolCalls[0].name, std::string("run_command"));
-        CHECK_EQ(cx.messages[0].reasoning, std::string("sandbox=workspace-write +network"));  // network on by default
-        CHECK(cx.messages[1].content.find("Exit code: 0") != std::string::npos);
-        CHECK(!cx.messages[1].toolError);
-        CHECK_EQ(cx.messages[3].reasoning, std::string("Changed main.cpp"));
-        CHECK_EQ(cx.messages[4].content, std::string("All done."));
-        CHECK_EQ(cx.messages[4].usage.outputTokens, int64_t{20});
-        CHECK_EQ(cx.messages[4].providerData["codex"].value("thread_id", ""), std::string("thread-1"));
-    }
-    std::cout << "  codex: chat and resume\n";
-    TestListener cxChat = RunAgentTurn(codex, cx.messages, "Thanks", false, true, root);
-    CHECK(cxChat.outcome == ChatListener::Outcome::Done);
-    CHECK(cxChat.text.find("Resumed thread-1") != std::string::npos);
-    CHECK(cxChat.messages.size() == 1 && cxChat.messages[0].reasoning == "sandbox=read-only");
-    // The network turned off in the provider's settings.
-    {
-        ProviderConfig offline = codex;
-        offline.extra["network"] = false;
-        CHECK(!CodexNetworkAccess(offline) && CodexNetworkAccess(codex));
-        TestListener cxOff = RunAgentTurn(offline, {}, "Please run the build", true, true, root);
-        CHECK(!cxOff.messages.empty() && cxOff.messages[0].reasoning == "sandbox=workspace-write");
-    }
-
-    // Images go to Codex as files (and are cleaned up); a PDF is only named.
-    std::cout << "  codex: attachments\n";
-    {
-        ChatTurn cxFiles;
-        cxFiles.provider = codex;
-        Message asked = UserMessage("What is this?");
-        AttachToMessage(asked, {{"chart.png", "image/png", "PNG"}, {"report.pdf", "application/pdf", "%PDF"}});
-        cxFiles.request.messages = {asked};
-        TestListener cf = Drive(cxFiles);
-        CHECK(cf.outcome == ChatListener::Outcome::Done);
-        CHECK(cf.text.find("Images: image1.png 3 bytes.") != std::string::npos);
-        CHECK(cf.text.find("A PDF was named.") != std::string::npos);
-        bool leftOver = false;
-        std::error_code ec;
-        for (fs::directory_iterator d(PathFromUtf8(JoinPath(GetDataDir(), "agent-images")), ec), end; !ec && d != end; d.increment(ec)) {
-            leftOver = true;
-        }
-        CHECK(!leftOver);
-    }
+    TestCodex(root);
 
     // Freebuff's models come out of its own catalog, read from the program.
     {
@@ -1127,14 +1223,6 @@ static void TestAgents(const std::string& root) {
     CHECK(sawBoth);
     CHECK(sawQueued);
 
-    std::cout << "  codex: message sent while it works\n";
-    ChatTurn cxq;
-    cxq.provider = codex;
-    cxq.request.messages = {UserMessage("Thanks")};
-    TestListener cxl = Drive(cxq, [](ChatRunner& r) { r.Enqueue(UserMessage("And again")); });
-    CHECK(cxl.outcome == ChatListener::Outcome::Done);
-    CHECK_EQ(cxl.delivered, 1);
-    CHECK(!cxl.messages.empty() && cxl.messages.back().content.find("Resumed thread-1") != std::string::npos);
 }
 
 // A screenshot in a tool result reaches each API where it wants it (the mock
@@ -2277,7 +2365,7 @@ static void TestBasiliskImport(const std::string& dir) {
     }
 }
 
-int main() {
+int main(int argc, char** argv) {
     std::string dir = PathToUtf8(fs::temp_directory_path() / ("fastchat-test-" + NewId().substr(0, 8)));
     fs::create_directories(PathFromUtf8(dir));
     std::cout << "Test folder: " << dir << "\n";
@@ -2291,6 +2379,16 @@ int main() {
     setenv("FASTCHAT_DATA_DIR", dir.c_str(), 1);
     setenv("FREEBUFF_CONFIG_DIR", JoinPath(dir, "freebuff").c_str(), 1);
 #endif
+
+    if (argc == 2 && std::string_view(argv[1]) == "--codex") {
+        std::string root = JoinPath(dir, "project");
+        fs::create_directories(PathFromUtf8(root));
+        TestCodex(root);
+        std::error_code ec;
+        fs::remove_all(PathFromUtf8(dir), ec);
+        std::cout << g_checks << " checks, " << g_failures << " failed\n";
+        return g_failures ? 1 : 0;
+    }
 
     std::cout << "Prism backends:";
     bool oneCore = false;

@@ -20,7 +20,7 @@ providers, written in C++ with wxWidgets.
   ("Queued: ..." in the list) and goes to it at its next step, between tool
   calls or right after it answers. Delete on a queued row takes it back; if you
   stop the response, queued messages return to the message box. Claude Code
-  takes them while it works; Codex gets them as a follow-up turn.
+  and Codex take them while they work, with a follow-up turn if the current turn has already finished.
 - **Activity** (Ctrl+T, or Actions): what is running alongside the
   conversation and what has finished - Claude Code's subagents (their prompt,
   every step they take, tokens and tool uses, and their summary), background
@@ -108,9 +108,13 @@ providers, written in C++ with wxWidgets.
   answer, check boxes for any number) with a box for an answer in your own
   words; Answer sends your choices back, Don't answer tells it you declined.
   Questions are always asked, even with everything allowed, and have their own
-  event (Question for you). Codex cannot ask in headless mode, so it gets file
-  edits inside the folder only, and network access for its commands (installing
-  packages, fetching pages, pushing), which its provider's settings can turn off; Freebuff asks in its own
+  event (Question for you). Codex uses App Server. In a code conversation,
+  add or remove folders under **Conversation settings → Model → Additional Codex writable folders**.
+  Changes apply from the next turn. With **Ask for additional access**, Codex can ask
+  to run a command or use files outside its workspace. When Codex requests extra
+  permissions, you can grant access for the current turn or for the live session.
+  Changes to the sandbox policy or workspace clear live grants. The Codex provider's
+  network setting controls network access inside the workspace sandbox. Freebuff asks in its own
   question box, which becomes the Questions dialog. Each reply keeps the
   agent's session id, so the next message resumes that session. Freebuff has no
   headless mode at all, so it is driven the way BlindPilot drives it: its own

@@ -4,12 +4,14 @@
 #include "core/platform.h"
 #include "core/util.h"
 
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
 #include <cstdlib>
 #include <deque>
 #include <mutex>
+#include <pthread.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -107,13 +109,29 @@ bool ChildProcess::Start(const std::vector<std::string>& argv, const std::string
 
 bool ChildProcess::Write(const std::string& data) {
     if (m_impl->in < 0) return false;
+    // A server may exit between requests. A closed pipe should fail this write
+    // without delivering SIGPIPE to FastChat or changing its signal handlers.
+    sigset_t pipeSignal, previous, pending;
+    sigemptyset(&pipeSignal);
+    sigaddset(&pipeSignal, SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK, &pipeSignal, &previous) != 0) return false;
+    const bool alreadyPending = sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1;
     size_t done = 0;
     while (done < data.size()) {
         ssize_t n = write(m_impl->in, data.data() + done, data.size() - done);
-        if (n <= 0) return false;
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            if (n < 0 && errno == EPIPE && !alreadyPending && sigpending(&pending) == 0 &&
+                sigismember(&pending, SIGPIPE) == 1) {
+                int received = 0;
+                sigwait(&pipeSignal, &received);
+            }
+            break;
+        }
         done += static_cast<size_t>(n);
     }
-    return true;
+    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    return done == data.size();
 }
 
 void ChildProcess::CloseStdin() {

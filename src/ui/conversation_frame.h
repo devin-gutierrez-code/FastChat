@@ -43,6 +43,8 @@ public:
     void OnMessage(Message& message) override;
     void OnToolRunning(const ToolCall& call, const std::string& description) override;
     void OnApproveCommand(const std::string& what, bool isCommand, std::function<void(bool)> answer) override;
+    void OnApprovePermission(const std::string& what, bool sessionOption,
+                             std::function<void(PermissionDecision)> answer) override;
     void OnAskQuestions(const std::vector<AgentQuestion>& questions,
                         std::function<void(bool answered, std::vector<std::string> answers)> answer) override;
     void OnApprovePlan(const std::string& plan, std::function<void(PlanDecision)> answer) override;

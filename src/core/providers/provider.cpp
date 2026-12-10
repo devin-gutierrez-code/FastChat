@@ -100,6 +100,8 @@ const std::vector<ProviderKindInfo>& ProviderKinds() {
          "https://aistudio.google.com/apikey", "", "Gemini models through the Gemini API (Google AI Studio)."},
         {"openrouter", "OpenRouter", ApiStyle::OpenAI, "https://openrouter.ai/api/v1", true, false, "",
          "https://openrouter.ai/settings/keys", "", "Hundreds of models from every provider, one key, one balance."},
+        {"venice", "Venice AI", ApiStyle::OpenAI, "https://api.venice.ai/api/v1", true, false, "",
+         "https://docs.venice.ai/guides/overview", "", "Chat models through the Venice API."},
         {"ollama_cloud", "Ollama Cloud", ApiStyle::Ollama, "https://ollama.com", true, false, "",
          "https://ollama.com/settings/keys", "", "Open models hosted by Ollama."},
         {"ollama", "Ollama (local)", ApiStyle::Ollama, "http://localhost:11434", false, false, "", "", "",

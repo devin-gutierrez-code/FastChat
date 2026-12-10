@@ -645,6 +645,18 @@ bool OpenAIProvider::ListModels(std::vector<ModelInfo>& out, std::string& error,
             info.tools = caps->value("function_calling", info.tools);
             info.vision = caps->value("vision", info.vision);
         }
+        if (IsKind("venice")) {
+            if (auto spec = m.find("model_spec"); spec != m.end() && spec->is_object()) {
+                info.name = spec->value("name", info.name);
+                info.description = spec->value("description", info.description);
+                info.contextLength = spec->value("availableContextTokens", info.contextLength);
+                if (auto caps = spec->find("capabilities"); caps != spec->end() && caps->is_object()) {
+                    info.tools = caps->value("supportsFunctionCalling", info.tools);
+                    info.vision = caps->value("supportsVision", info.vision);
+                    info.reasoning = caps->value("supportsReasoningEffort", false);
+                }
+            }
+        }
         out.push_back(std::move(info));
     }
     // Newest first when the service says when models were made, else by name.

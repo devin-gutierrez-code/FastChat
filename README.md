@@ -13,7 +13,7 @@ on Windows, macOS, and Linux.
    **Code** to work in a project folder, or **Computer use** to work with another app.
    Leave the name blank to have FastChat name it after the first reply.
 
-FastChat supports OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama and Ollama
+FastChat supports OpenAI, Anthropic, Google Gemini, OpenRouter, Venice AI, Ollama and Ollama
 Cloud, DeepSeek, Groq, Mistral, xAI, and OpenAI-compatible servers. **Account and
 credits** (Ctrl+Shift+A) shows the usage or balance your provider reports. The
 conversation status bar shows context size, tokens, and cost when available.

@@ -691,6 +691,31 @@ static void TestCodex(const std::string& root) {
     codex.kind = "codex";
     codex.name = "Codex";
     codex.baseUrl = codexProgram;
+    {
+        auto provider = CreateProvider(codex);
+        AccountInfo usage = provider->GetAccountInfo(nullptr);
+        CHECK(usage.ok && usage.summary.find("25%") != std::string::npos);
+        CHECK(std::any_of(usage.lines.begin(), usage.lines.end(), [](const auto& line) {
+            return line.first == "Codex (7 days)" && line.second.find("40%") != std::string::npos;
+        }));
+        std::string error;
+        auto sessions = ListCodexSessions(codex, root, error);
+        CHECK(error.empty() && sessions.size() == 1 && sessions[0].first == "earlier-thread");
+
+        ConversationSettings settings;
+        settings.codexSourceThread = "earlier-thread";
+        CHECK(ConversationSettingsFromJson(ConversationSettingsToJson(settings)).codexSourceThread == "earlier-thread");
+        ChatTurn continuation;
+        continuation.provider = codex;
+        continuation.tools = true;
+        continuation.toolContext.root = root;
+        continuation.codexSourceThread = settings.codexSourceThread;
+        continuation.request.messages = {UserMessage("Continue the earlier work")};
+        TestListener fork = Drive(continuation);
+        CHECK(fork.outcome == ChatListener::Outcome::Done && fork.text.find("Continued from earlier-thread.") != std::string::npos);
+        CHECK(fork.messages.size() == 1 && fork.messages.back().providerData["codex"].value("thread_id", "") == "forked-thread");
+        CHECK(AppProviderCache().GetAccount(codex.id, usage) && usage.summary.find("25%") != std::string::npos);
+    }
     std::cout << "  codex: command and file change\n";
     TestListener cx = RunAgentTurn(codex, {}, "Please run the build", true, true, root);
     if (!cx.error.empty()) std::cerr << "    error: " << cx.error << "\n";

@@ -79,6 +79,7 @@ struct ChatTurn {
     bool vision = true;           // the model can see images (computer use sends screenshots)
     ToolContext toolContext;      // also the approval setting for computer use
     std::vector<std::string> codexWritableFolders;
+    std::string codexSourceThread;
     std::string agentMode;        // Claude Code's permission mode; empty: from the approval setting
     int maxSteps = 50;
     // Compaction: summarize the history first (compactFirst), or only that

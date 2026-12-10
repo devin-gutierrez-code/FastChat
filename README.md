@@ -87,7 +87,7 @@ providers, written in C++ with wxWidgets.
   - Ollama: version and the models loaded in memory.
   - Claude Code: your login and plan, and plan usage (for example "50% used,
     seven-day window") as it reports it, shown in the status bar.
-  - Codex: your login status.
+  - Codex: your login status and ChatGPT usage limits, with reset times when available.
   - Freebuff: whether you are logged in, from its own config folder.
   - Every provider: the rate-limit headers of the last response.
 - **Coding agents** (Claude Code, Codex, Freebuff) run their own tools in code
@@ -108,8 +108,14 @@ providers, written in C++ with wxWidgets.
   answer, check boxes for any number) with a box for an answer in your own
   words; Answer sends your choices back, Don't answer tells it you declined.
   Questions are always asked, even with everything allowed, and have their own
-  event (Question for you). Codex uses App Server. In a code conversation,
-  add or remove folders under **Conversation settings → Model → Additional Codex writable folders**.
+  event (Question for you). Codex uses App Server. If you choose Codex or it is
+  your default, FastChat asks for a workspace when you create a conversation.
+  In a code conversation,
+  use **Conversation settings → Model → Choose session** before the first message
+  to start with a local Codex session's history. The picker shows sessions for
+  the selected folder. You can also enter a Codex session ID directly.
+  FastChat continues in a new session copied from the one you select.
+  To add or remove folders, use **Conversation settings → Model → Additional Codex writable folders**.
   Changes apply from the next turn. With **Ask for additional access**, Codex can ask
   to run a command or use files outside its workspace. When Codex requests extra
   permissions, you can grant access for the current turn or for the live session.

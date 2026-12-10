@@ -4,6 +4,7 @@
 #include "ui/dialogs.h"
 #include "ui/event_settings_panel.h"
 #include "ui/ui_util.h"
+#include "core/providers/provider.h"
 #include "core/soundpack.h"
 #include "core/speech.h"
 #include "core/util.h"
@@ -11,6 +12,7 @@
 #include <algorithm>
 
 #include <wx/dirdlg.h>
+#include <wx/choicdlg.h>
 #include <wx/filename.h>
 #include <wx/notebook.h>
 #include <wx/spinctrl.h>
@@ -56,6 +58,7 @@ private:
                 m_work.model = m;
                 UpdateModelLabel();
                 if (m_approval) UpdateCommandChoices();
+                if (m_chooseCodexSession) m_chooseCodexSession->Enable(CodexConfig() != nullptr);
             }
         });
         UpdateModelLabel();
@@ -109,6 +112,15 @@ private:
                 wxDirDialog dlg(this, "Choose the project folder", m_folder->GetValue());
                 if (dlg.ShowModal() == wxID_OK) m_folder->SetValue(dlg.GetPath());
             });
+
+            auto* historyRow = new wxBoxSizer(wxHORIZONTAL);
+            m_codexSource = new wxTextCtrl(panel, wxID_ANY, U(m_work.codexSourceThread));
+            historyRow->Add(LabeledRow(panel, "Start from Codex session &ID:", m_codexSource), 1, wxRIGHT, 8);
+            m_chooseCodexSession = new wxButton(panel, wxID_ANY, "&Choose session...");
+            m_chooseCodexSession->Enable(CodexConfig() != nullptr);
+            m_chooseCodexSession->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ChooseCodexSession(); });
+            historyRow->Add(m_chooseCodexSession);
+            s->Add(historyRow, 0, wxEXPAND | wxALL, 6);
 
             m_writableFolders = new wxListBox(panel, wxID_ANY, wxDefaultPosition, wxSize(-1, 75));
             for (const auto& path : m_work.codexWritableFolders) m_writableFolders->Append(U(path));
@@ -177,6 +189,45 @@ private:
         m_approval->Append(computer ? "Act without asking" : codex ? "Stay in the workspace sandbox" : "Run without asking");
         m_approval->Append(computer ? "Only look, never act" : codex ? "Read-only sandbox" : "Never run commands");
         m_approval->SetSelection(std::max(0, selection));
+    }
+
+    const ProviderConfig* CodexConfig() const {
+        const auto& settings = AppSettings();
+        const auto* provider = m_work.providerId.empty() ? settings.DefaultProvider()
+                                                        : settings.FindProvider(m_work.providerId);
+        return provider && provider->kind == "codex" ? provider : nullptr;
+    }
+
+    void ChooseCodexSession() {
+        const auto* provider = CodexConfig();
+        if (!provider) return;
+        wxFileName directory = wxFileName::DirName(m_folder->GetValue());
+        if (!directory.DirExists() || !directory.MakeAbsolute()) {
+            ShowError(this, "Choose an existing project folder first.");
+            return;
+        }
+        m_chooseCodexSession->Disable();
+        using Choices = std::pair<std::vector<std::pair<std::string, std::string>>, std::string>;
+        RunInBackground<Choices>(this, [config = *provider, folder = S(directory.GetPath())]() {
+            Choices choices;
+            choices.first = ListCodexSessions(config, folder, choices.second);
+            return choices;
+        }, [this](Choices choices) {
+            m_chooseCodexSession->Enable(CodexConfig() != nullptr);
+            if (!choices.second.empty()) {
+                ShowError(this, U(choices.second));
+                return;
+            }
+            if (choices.first.empty()) {
+                ShowError(this, "Codex reported no local sessions for this folder and account.");
+                return;
+            }
+            wxArrayString labels;
+            for (const auto& [id, name] : choices.first) labels.Add(U(name + " — " + id));
+            wxSingleChoiceDialog dialog(this, "Choose the history for a new Codex session", "Codex sessions", labels);
+            if (dialog.ShowModal() == wxID_OK && dialog.GetSelection() >= 0)
+                m_codexSource->SetValue(U(choices.first[dialog.GetSelection()].first));
+        });
     }
 
     void UpdateEnabled() {
@@ -294,6 +345,7 @@ private:
         if (m_maxTokens->GetValue() > 0) m_work.maxTokens = m_maxTokens->GetValue();
         else m_work.maxTokens.reset();
         if (m_folder) m_conv.folder = S(m_folder->GetValue());
+        if (m_codexSource) m_work.codexSourceThread = Trim(S(m_codexSource->GetValue()));
         if (m_writableFolders) {
             m_work.codexWritableFolders.clear();
             for (const auto& path : m_writableFolders->GetStrings()) m_work.codexWritableFolders.push_back(S(path));
@@ -334,6 +386,8 @@ private:
     wxSpinCtrl* m_maxTokens;
     wxChoice* m_webTools = nullptr;
     wxTextCtrl* m_folder = nullptr;
+    wxTextCtrl* m_codexSource = nullptr;
+    wxButton* m_chooseCodexSession = nullptr;
     wxListBox* m_writableFolders = nullptr;
     wxChoice* m_approval = nullptr;
     wxChoice* m_speechOn;

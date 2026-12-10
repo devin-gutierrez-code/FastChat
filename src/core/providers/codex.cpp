@@ -54,6 +54,44 @@ json StartupRequest(ChildProcess& child, int id, const char* method, const json&
     return json::object();
 }
 
+bool OpenServer(ChildProcess& child, const ProviderConfig& config, const std::string& folder,
+                const std::atomic<bool>* cancel, std::string& error) {
+    std::string program = config.baseUrl.empty() ? FindProgram("codex") : config.baseUrl;
+    if (program.empty()) {
+        error = "Codex was not found.";
+        return false;
+    }
+    std::vector<std::pair<std::string, std::string>> env;
+    if (!config.apiKey.empty()) env.emplace_back("CODEX_API_KEY", config.apiKey);
+    if (!child.Start({program, "app-server"}, folder, env, error)) return false;
+    StartupRequest(child, 1, "initialize",
+                   {{"clientInfo", {{"name", "fastchat"}, {"version", APP_VERSION}}},
+                    {"capabilities", {{"experimentalApi", true}, {"requestAttestation", false}}}}, cancel, error);
+    if (!error.empty()) return false;
+    if (SendRpc(child, {{"method", "initialized"}})) return true;
+    error = "Could not initialize Codex App Server.";
+    return false;
+}
+
+void AddUsage(AccountInfo& info, const json& limits, const std::string& bucket, bool status) {
+    for (const char* key : {"primary", "secondary"}) {
+        const json window = Object(limits, key);
+        if (!window.contains("usedPercent") || !window["usedPercent"].is_number()) continue;
+        const auto minutes = window.contains("windowDurationMins") && window["windowDurationMins"].is_number_integer()
+                                 ? window["windowDurationMins"].get<int64_t>() : 0;
+        std::string label = minutes == 10080 ? "7 days" : minutes <= 0 ? key :
+                            minutes % 60 == 0 ? std::to_string(minutes / 60) + " hours" :
+                            std::to_string(minutes) + " minutes";
+        std::string usage = FormatPercent(window["usedPercent"].get<double>() / 100.0) + " used";
+        if (status && info.summary.empty()) info.summary = "Plan " + usage + " (" + label + ")";
+        if (window.contains("resetsAt") && window["resetsAt"].is_number_integer()) {
+            const auto reset = window["resetsAt"].get<int64_t>();
+            if (reset > 0) usage += ", resets " + FormatLocalTime(reset);
+        }
+        info.Add(bucket + " (" + label + ")", usage);
+    }
+}
+
 class CodexInput {
 public:
     ~CodexInput() {
@@ -179,7 +217,7 @@ public:
         return true;
     }
 
-    AccountInfo GetAccountInfo(const std::atomic<bool>*) override {
+    AccountInfo GetAccountInfo(const std::atomic<bool>* cancel) override {
         AccountInfo info;
         info.fetchedAt = NowSeconds();
         std::string program = Program();
@@ -188,16 +226,33 @@ public:
             return info;
         }
         info.Add("Program", program);
-        std::string output, error;
-        if (!CaptureProgram({program, "login", "status"}, output, error, 20000)) {
-            info.Add("Login", "not logged in, or unknown: " + error);
-        } else {
-            for (const auto& line : SplitLines(output)) {
-                if (!Trim(line).empty()) info.Add("Login", Trim(line));
-            }
+        if (!m_config.apiKey.empty()) {
+            info.Add("Billing", "API key");
+            info.ok = true;
+            return info;
         }
-        if (!m_config.apiKey.empty()) info.Add("API key", "set: Codex bills this key");
-        info.Add("Plan usage", "Codex does not report plan limits in this mode");
+        ChildProcess server;
+        if (!OpenServer(server, m_config, {}, cancel, info.error)) {
+            std::string details = OneLine(Trim(server.Stderr()), 400);
+            if (!details.empty()) info.error += "\n" + details;
+            return info;
+        }
+        std::string error;
+        const json account = Object(StartupRequest(server, 2, "account/read", {{"refreshToken", false}}, cancel, error),
+                                    "account");
+        const std::string type = Str(account, "type");
+        if (!type.empty()) info.Add("Login", type == "chatgpt" ? "ChatGPT" : type);
+        const std::string plan = Str(account, "planType");
+        if (!plan.empty()) info.Add("Plan", plan);
+        const json usage = StartupRequest(server, 3, "account/rateLimits/read", json::object(), cancel, error);
+        if (!error.empty()) info.Add("Plan usage", error);
+        const json buckets = Object(usage, "rateLimitsByLimitId");
+        if (buckets.empty()) AddUsage(info, Object(usage, "rateLimits"), "Codex", true);
+        for (const auto& [id, bucket] : buckets.items()) {
+            std::string name = Str(bucket, "limitName");
+            AddUsage(info, bucket, id == "codex" ? "Codex" : name.empty() ? id : name, id == "codex");
+        }
+        if (info.summary.empty() && info.lines.size() == 1) info.Add("Plan usage", "No current Codex quota was reported.");
         info.ok = true;
         return info;
     }
@@ -264,20 +319,9 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
 
     if (!m_server) {
         m_session.clear();
-        m_nextRequest = 0;
+        m_nextRequest = 1;
         m_server = std::make_unique<ChildProcess>();
-        std::vector<std::pair<std::string, std::string>> env;
-        if (!m_config.apiKey.empty()) env.emplace_back("CODEX_API_KEY", m_config.apiKey);
-        if (!m_server->Start({program, "app-server"}, folder, env, result.error)) return failure();
-
-        StartupRequest(*m_server, ++m_nextRequest, "initialize",
-                       {{"clientInfo", {{"name", "fastchat"}, {"version", APP_VERSION}}},
-                        {"capabilities", {{"experimentalApi", true}, {"requestAttestation", false}}}}, cancel, result.error);
-        if (!result.error.empty()) return failure();
-        if (!SendRpc(*m_server, {{"method", "initialized"}})) {
-            result.error = "Could not initialize Codex App Server.";
-            return failure();
-        }
+        if (!OpenServer(*m_server, m_config, folder, cancel, result.error)) return failure();
 
         json params = {{"cwd", folder}, {"approvalPolicy", approval}, {"approvalsReviewer", "user"},
                        {"sandbox", writable ? "workspace-write" : "read-only"}};
@@ -287,6 +331,10 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
         if (!turn.resumeSession.empty()) {
             method = "thread/resume";
             params["threadId"] = turn.resumeSession;
+            params["excludeTurns"] = true;
+        } else if (turn.tools && !turn.codexSourceThread.empty()) {
+            method = "thread/fork";
+            params["threadId"] = turn.codexSourceThread;
             params["excludeTurns"] = true;
         }
         json opened = StartupRequest(*m_server, ++m_nextRequest, method, params, cancel, result.error);
@@ -491,6 +539,15 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
             if (!SendRpc(child, reply)) break;
             continue;
         }
+        if (type == "account/rateLimits/updated" && callbacks.onLimits && m_config.apiKey.empty()) {
+            const json bucket = Object(params, "rateLimits");
+            const std::string id = Str(bucket, "limitId");
+            if (id.empty() || id == "codex") {
+                AccountInfo usage;
+                AddUsage(usage, bucket, "Codex", true);
+                if (!usage.lines.empty()) callbacks.onLimits(usage.lines, usage.summary);
+            }
+        }
         if (!matches) continue;
         if (type == "turn/started") {
             turnId = Str(Object(params, "turn"), "id");
@@ -615,6 +672,27 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
 }
 
 }  // namespace
+
+std::vector<std::pair<std::string, std::string>> ListCodexSessions(
+    const ProviderConfig& config, const std::string& folder, std::string& error) {
+    ChildProcess server;
+    if (!OpenServer(server, config, folder, nullptr, error)) return {};
+    json params = {{"cwd", folder}, {"currentAccountOnly", true}, {"sortKey", "updated_at"},
+                   {"limit", 50}, {"sourceKinds", {"cli", "vscode", "exec", "appServer", "unknown"}}};
+    const json sessions = StartupRequest(server, 2, "thread/list", params, nullptr, error);
+    std::vector<std::pair<std::string, std::string>> result;
+    for (const auto& thread : sessions.value("data", json::array())) {
+        std::string id = Str(thread, "id");
+        if (id.empty()) continue;
+        std::string name = Str(thread, "name");
+        if (name.empty()) name = OneLine(Str(thread, "preview"), 120);
+        if (name.empty()) name = "Untitled Codex session";
+        if (thread.contains("updatedAt") && thread["updatedAt"].is_number_integer())
+            name += " (" + FormatLocalTime(thread["updatedAt"].get<int64_t>()) + ")";
+        result.emplace_back(std::move(id), std::move(name));
+    }
+    return result;
+}
 
 std::unique_ptr<Provider> CreateCodexProvider(const ProviderConfig& config) {
     return std::make_unique<CodexProvider>(config);

@@ -101,6 +101,10 @@ struct AccountInfo {
     void Add(const std::string& label, const std::string& value) { lines.emplace_back(label, value); }
 };
 
+// Local Codex sessions that can supply history for a new FastChat conversation.
+std::vector<std::pair<std::string, std::string>> ListCodexSessions(
+    const ProviderConfig& config, const std::string& folder, std::string& error);
+
 // ---------------------------------------------------------------------------
 // Chat
 // ---------------------------------------------------------------------------
@@ -180,6 +184,7 @@ struct AgentTurn {
     ChatRequest request;          // the history; the last message is the new one
     std::string folder;           // where it works (code conversations)
     std::vector<std::string> codexWritableFolders;
+    std::string codexSourceThread;
     bool tools = false;           // false: a plain chat, no tools
     bool webTools = false;        // a chat may still search the web and read pages
     std::string approval = "ask"; // "ask", "auto", "deny"

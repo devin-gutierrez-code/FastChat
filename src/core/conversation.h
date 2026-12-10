@@ -107,6 +107,7 @@ struct ConversationSettings {
     std::string reasoningEffort;           // empty: default; "none", "low", "medium", "high", "xhigh", "max"
     std::string commandApproval;           // empty: global; "ask", "auto", "deny"
     std::vector<std::string> codexWritableFolders;
+    std::string codexSourceThread;
     // Claude Code's permission mode: "default" (ask), "acceptEdits", "plan",
     // "auto", "bypassPermissions", "dontAsk"; empty: from commandApproval.
     std::string agentMode;

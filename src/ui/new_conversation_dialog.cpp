@@ -52,12 +52,19 @@ public:
         SetSize(wxSize(560, -1));
 
         m_type->Bind(wxEVT_RADIOBOX, [this](wxCommandEvent&) { UpdateEnabled(); });
-        m_browse->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { Browse(); });
+        m_folder->Bind(wxEVT_TEXT, [this](wxCommandEvent& e) {
+            m_folderChosen = true;
+            e.Skip();
+        });
+        m_browse->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            Browse(UsesCodex() ? "Choose a Codex workspace" : "Choose the project folder");
+        });
         change->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             std::string p = m_providerId, m = m_model;
             if (PickModel(this, p, m, true)) {
                 m_providerId = p;
                 m_model = m;
+                UpdateEnabled();
                 UpdateModelLabel();
             }
         });
@@ -79,11 +86,20 @@ public:
     }
 
 private:
+    bool UsesCodex() const {
+        const auto& settings = AppSettings();
+        const auto* provider = m_providerId.empty() ? settings.DefaultProvider() : settings.FindProvider(m_providerId);
+        return m_type->GetSelection() != 2 && provider && provider->kind == "codex";
+    }
+
     void UpdateEnabled() {
-        bool code = m_type->GetSelection() == 1;
-        m_folderLabel->Enable(code);
-        m_folder->Enable(code);
-        m_browse->Enable(code);
+        bool codex = UsesCodex();
+        bool workspace = codex || m_type->GetSelection() == 1;
+        m_folderLabel->SetLabel(codex ? "&Workspace:" : "&Folder:");
+        m_folderLabel->Enable(workspace);
+        m_folder->Enable(workspace);
+        m_browse->Enable(workspace);
+        Layout();
     }
 
     void UpdateModelLabel() {
@@ -110,16 +126,31 @@ private:
         return ResolveFolder(S(m_folder->GetValue()), AppSettings().general.codeFolder, GetHomeDir());
     }
 
-    void Browse() {
+    bool Browse(const wxString& title) {
         // From the folder typed if it is there, else the base folder, else home.
         std::string start = Folder();
         if (start.empty() || !wxFileName::DirExists(U(start))) start = AppSettings().general.codeFolder;
         if (start.empty() || !wxFileName::DirExists(U(start))) start = GetHomeDir();
-        wxDirDialog dlg(this, "Choose the project folder", U(start), wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
-        if (dlg.ShowModal() == wxID_OK) m_folder->SetValue(dlg.GetPath());
+        wxDirDialog dlg(this, title, U(start), wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
+        if (dlg.ShowModal() != wxID_OK) return false;
+        m_folder->SetValue(dlg.GetPath());
+        return true;
     }
 
     void OnOk(wxCommandEvent& e) {
+        if (UsesCodex()) {
+            const bool chat = m_type->GetSelection() == 0;
+            if ((!m_folderChosen || Folder().empty()) && !Browse("Choose a Codex workspace")) {
+                if (chat && AskYesNo(this, "Create a read-only Codex chat without a workspace?", "Codex workspace"))
+                    e.Skip();
+                return;
+            }
+            // A chat with a selected workspace is a code conversation.
+            if (chat) {
+                m_type->SetSelection(1);
+                UpdateEnabled();
+            }
+        }
         if (m_type->GetSelection() == 1) {
             std::string folder = Folder();
             if (folder.empty()) {
@@ -157,6 +188,7 @@ private:
     wxStaticText* m_modelLabel;
     std::string m_providerId;
     std::string m_model;
+    bool m_folderChosen = false;
 };
 
 }  // namespace

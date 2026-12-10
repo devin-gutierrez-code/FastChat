@@ -23,6 +23,9 @@ thread_id = "thread-1"
 number = 0
 session_grant = False
 resumed = False
+forked = False
+limits = {"limitId": "codex", "primary": {"usedPercent": 25, "windowDurationMins": 300},
+          "secondary": {"usedPercent": 40, "windowDurationMins": 10080}}
 
 while request := read():
     method = request["method"]
@@ -32,9 +35,21 @@ while request := read():
         reply(request, {})
     elif method == "initialized":
         pass
-    elif method in ("thread/start", "thread/resume"):
+    elif method == "account/read":
+        reply(request, {"account": {"type": "chatgpt", "planType": "plus"}})
+    elif method == "account/rateLimits/read":
+        reply(request, {"rateLimits": limits, "rateLimitsByLimitId": {"codex": limits}})
+    elif method == "thread/list":
+        assert params["currentAccountOnly"] and os.path.isabs(params["cwd"])
+        reply(request, {"data": [{"id": "earlier-thread", "name": "Earlier project work"}]})
+    elif method in ("thread/start", "thread/resume", "thread/fork"):
         resumed = method == "thread/resume"
-        thread_id = params.get("threadId", thread_id)
+        forked = method == "thread/fork"
+        if forked:
+            assert params["threadId"] == "earlier-thread"
+            thread_id = "forked-thread"
+        else:
+            thread_id = params.get("threadId", thread_id)
         reply(request, {"thread": {"id": thread_id}})
     elif method == "turn/start":
         assert params["threadId"] == thread_id
@@ -54,6 +69,7 @@ while request := read():
         turn = {"id": turn_id, "status": "inProgress"}
         reply(request, {"turn": turn})
         event("turn/started", turn=turn)
+        send({"method": "account/rateLimits/updated", "params": {"rateLimits": limits}})
         input_items = params["input"]
         prompt = "\n".join(item["text"] for item in input_items if item["type"] == "text")
         images = [item["path"] for item in input_items if item["type"] == "localImage"]
@@ -93,6 +109,8 @@ while request := read():
         text = "All done."
         if resumed:
             text += f" Resumed {thread_id}."
+        if forked:
+            text += " Continued from earlier-thread."
         if images:
             text += " Images: " + ", ".join(f"{os.path.basename(p)} {os.path.getsize(p)} bytes" for p in images) + "."
         if "cannot read PDFs" in prompt:

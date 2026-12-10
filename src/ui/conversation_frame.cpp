@@ -851,6 +851,7 @@ bool ConversationFrame::StartTurn(bool compactOnly) {
     turn.maxSteps = g.maxToolSteps;
     turn.toolContext.root = m_conv.folder;
     turn.codexWritableFolders = m_conv.settings.codexWritableFolders;
+    turn.codexSourceThread = m_conv.settings.codexSourceThread;
     turn.toolContext.commandApproval = m_conv.settings.commandApproval.empty() ? g.commandApproval : m_conv.settings.commandApproval;
     turn.agentMode = provider.kind == "claude_code" ? m_conv.settings.agentMode : std::string();
     if (m_conv.type == ConversationType::Computer) {
@@ -1478,7 +1479,7 @@ void ConversationFrame::RefreshCredits() {
     ProviderConfig provider;
     std::string model, error;
     if (!ResolveModel(provider, model, error)) return;
-    if (provider.kind != "openrouter" && provider.kind != "deepseek") return;
+    if (provider.kind != "openrouter" && provider.kind != "deepseek" && provider.kind != "codex") return;
     if (NowSeconds() - m_lastCreditsCheck < 30) return;
     m_lastCreditsCheck = NowSeconds();
     RunInBackground<AccountInfo>(

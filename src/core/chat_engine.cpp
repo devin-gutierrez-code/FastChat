@@ -182,6 +182,7 @@ void ChatRunner::RunAgentTurn(ChatTurn turn, Provider& provider) {
     agent.request = turn.request;
     agent.folder = turn.toolContext.root;
     agent.codexWritableFolders = turn.codexWritableFolders;
+    agent.codexSourceThread = turn.codexSourceThread;
     agent.tools = turn.tools;
     agent.webTools = turn.webTools;
     agent.approval = turn.toolContext.commandApproval;

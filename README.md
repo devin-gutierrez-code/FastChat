@@ -112,8 +112,8 @@ providers, written in C++ with wxWidgets.
   your default, FastChat asks for a workspace when you create a conversation.
   In a code conversation,
   use **Conversation settings → Model → Choose session** before the first message
-  to start with a local Codex session's history. The picker shows sessions
-  across workspaces for the current account. You can also enter a Codex session ID directly.
+  to start with a local Codex session's history. Clear **This workspace only**
+  to see sessions across workspaces for the current account. You can also enter a Codex session ID directly.
   FastChat continues in a new session copied from the one you select.
   To add or remove folders, use **Conversation settings → Model → Additional Codex writable folders**.
   Changes apply from the next turn. With **Ask for additional access**, Codex can ask

@@ -699,7 +699,9 @@ static void TestCodex(const std::string& root) {
             return line.first == "Codex (7 days)" && line.second.find("40%") != std::string::npos;
         }));
         std::string error;
-        auto sessions = ListCodexSessions(codex, root, error);
+        auto sessions = ListCodexSessions(codex, root, true, error);
+        CHECK(error.empty() && sessions.size() == 1 && sessions[0].first == "earlier-thread");
+        sessions = ListCodexSessions(codex, root, false, error);
         CHECK(error.empty() && sessions.size() == 2 && sessions[0].first == "earlier-thread");
         CHECK(sessions.size() == 2 && sessions[1].second.find("other-workspace") != std::string::npos);
 

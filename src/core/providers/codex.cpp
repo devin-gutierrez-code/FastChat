@@ -674,11 +674,12 @@ ChatResult CodexProvider::RunAgent(const AgentTurn& turn, const AgentCallbacks& 
 }  // namespace
 
 std::vector<std::pair<std::string, std::string>> ListCodexSessions(
-    const ProviderConfig& config, const std::string& folder, std::string& error) {
+    const ProviderConfig& config, const std::string& folder, bool workspaceOnly, std::string& error) {
     ChildProcess server;
     if (!OpenServer(server, config, folder, nullptr, error)) return {};
     json params = {{"currentAccountOnly", true}, {"sortKey", "updated_at"},
                    {"limit", 50}, {"sourceKinds", {"cli", "vscode", "exec", "appServer", "unknown"}}};
+    if (workspaceOnly) params["cwd"] = folder;
     std::vector<std::pair<std::string, std::string>> result;
     std::set<std::string> ids, cursors;
     for (int requestId = 2;; ++requestId) {

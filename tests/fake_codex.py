@@ -40,8 +40,11 @@ while request := read():
     elif method == "account/rateLimits/read":
         reply(request, {"rateLimits": limits, "rateLimitsByLimitId": {"codex": limits}})
     elif method == "thread/list":
-        assert params["currentAccountOnly"] and "cwd" not in params
-        if params.get("cursor") == "next":
+        assert params["currentAccountOnly"]
+        if "cwd" in params:
+            assert os.path.normcase(params["cwd"]) == os.path.normcase(os.getcwd())
+            reply(request, {"data": [{"id": "earlier-thread", "name": "Earlier project work"}]})
+        elif params.get("cursor") == "next":
             reply(request, {"data": [{"id": "other-thread", "name": "Another project",
                                       "cwd": os.path.abspath("other-workspace")}]})
         else:

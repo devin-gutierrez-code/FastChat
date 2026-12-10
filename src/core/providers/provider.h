@@ -103,7 +103,7 @@ struct AccountInfo {
 
 // Local Codex sessions that can supply history for a new FastChat conversation.
 std::vector<std::pair<std::string, std::string>> ListCodexSessions(
-    const ProviderConfig& config, const std::string& folder, std::string& error);
+    const ProviderConfig& config, const std::string& folder, bool workspaceOnly, std::string& error);
 
 // ---------------------------------------------------------------------------
 // Chat

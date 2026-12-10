@@ -58,7 +58,11 @@ private:
                 m_work.model = m;
                 UpdateModelLabel();
                 if (m_approval) UpdateCommandChoices();
-                if (m_chooseCodexSession) m_chooseCodexSession->Enable(CodexConfig() != nullptr);
+                if (m_chooseCodexSession) {
+                    const bool enabled = CodexConfig() && !m_loadingSessions;
+                    m_chooseCodexSession->Enable(enabled);
+                    m_codexWorkspaceOnly->Enable(enabled);
+                }
             }
         });
         UpdateModelLabel();
@@ -121,6 +125,10 @@ private:
             m_chooseCodexSession->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ChooseCodexSession(); });
             historyRow->Add(m_chooseCodexSession);
             s->Add(historyRow, 0, wxEXPAND | wxALL, 6);
+            m_codexWorkspaceOnly = new wxCheckBox(panel, wxID_ANY, "This works&pace only");
+            m_codexWorkspaceOnly->SetValue(true);
+            m_codexWorkspaceOnly->Enable(CodexConfig() != nullptr);
+            s->Add(m_codexWorkspaceOnly, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
 
             m_writableFolders = new wxListBox(panel, wxID_ANY, wxDefaultPosition, wxSize(-1, 75));
             for (const auto& path : m_work.codexWritableFolders) m_writableFolders->Append(U(path));
@@ -206,20 +214,28 @@ private:
             ShowError(this, "Choose an existing project folder first.");
             return;
         }
+        m_loadingSessions = true;
         m_chooseCodexSession->Disable();
+        m_codexWorkspaceOnly->Disable();
+        const bool workspaceOnly = m_codexWorkspaceOnly->GetValue();
         using Choices = std::pair<std::vector<std::pair<std::string, std::string>>, std::string>;
-        RunInBackground<Choices>(this, [config = *provider, folder = S(directory.GetPath())]() {
+        RunInBackground<Choices>(this, [config = *provider, folder = S(directory.GetPath()), workspaceOnly]() {
             Choices choices;
-            choices.first = ListCodexSessions(config, folder, choices.second);
+            choices.first = ListCodexSessions(config, folder, workspaceOnly, choices.second);
             return choices;
-        }, [this](Choices choices) {
-            m_chooseCodexSession->Enable(CodexConfig() != nullptr);
+        }, [this, workspaceOnly](Choices choices) {
+            m_loadingSessions = false;
+            const bool enabled = CodexConfig() != nullptr;
+            m_chooseCodexSession->Enable(enabled);
+            m_codexWorkspaceOnly->Enable(enabled);
+            if (!enabled) return;
             if (!choices.second.empty()) {
                 ShowError(this, U(choices.second));
                 return;
             }
             if (choices.first.empty()) {
-                ShowError(this, "Codex reported no local sessions for this account.");
+                ShowError(this, workspaceOnly ? "No Codex sessions in this workspace. Clear This workspace only to search all workspaces."
+                                              : "Codex reported no local sessions for this account.");
                 return;
             }
             wxArrayString labels;
@@ -388,6 +404,8 @@ private:
     wxTextCtrl* m_folder = nullptr;
     wxTextCtrl* m_codexSource = nullptr;
     wxButton* m_chooseCodexSession = nullptr;
+    wxCheckBox* m_codexWorkspaceOnly = nullptr;
+    bool m_loadingSessions = false;
     wxListBox* m_writableFolders = nullptr;
     wxChoice* m_approval = nullptr;
     wxChoice* m_speechOn;

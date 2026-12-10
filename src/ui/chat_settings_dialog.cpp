@@ -219,11 +219,11 @@ private:
                 return;
             }
             if (choices.first.empty()) {
-                ShowError(this, "Codex reported no local sessions for this folder and account.");
+                ShowError(this, "Codex reported no local sessions for this account.");
                 return;
             }
             wxArrayString labels;
-            for (const auto& [id, name] : choices.first) labels.Add(U(name + " — " + id));
+            for (const auto& choice : choices.first) labels.Add(U(choice.second));
             wxSingleChoiceDialog dialog(this, "Choose the history for a new Codex session", "Codex sessions", labels);
             if (dialog.ShowModal() == wxID_OK && dialog.GetSelection() >= 0)
                 m_codexSource->SetValue(U(choices.first[dialog.GetSelection()].first));

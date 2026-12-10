@@ -40,8 +40,13 @@ while request := read():
     elif method == "account/rateLimits/read":
         reply(request, {"rateLimits": limits, "rateLimitsByLimitId": {"codex": limits}})
     elif method == "thread/list":
-        assert params["currentAccountOnly"] and os.path.isabs(params["cwd"])
-        reply(request, {"data": [{"id": "earlier-thread", "name": "Earlier project work"}]})
+        assert params["currentAccountOnly"] and "cwd" not in params
+        if params.get("cursor") == "next":
+            reply(request, {"data": [{"id": "other-thread", "name": "Another project",
+                                      "cwd": os.path.abspath("other-workspace")}]})
+        else:
+            reply(request, {"data": [{"id": "earlier-thread", "name": "Earlier project work"}],
+                            "nextCursor": "next"})
     elif method in ("thread/start", "thread/resume", "thread/fork"):
         resumed = method == "thread/resume"
         forked = method == "thread/fork"

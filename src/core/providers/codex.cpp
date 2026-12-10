@@ -677,19 +677,32 @@ std::vector<std::pair<std::string, std::string>> ListCodexSessions(
     const ProviderConfig& config, const std::string& folder, std::string& error) {
     ChildProcess server;
     if (!OpenServer(server, config, folder, nullptr, error)) return {};
-    json params = {{"cwd", folder}, {"currentAccountOnly", true}, {"sortKey", "updated_at"},
+    json params = {{"currentAccountOnly", true}, {"sortKey", "updated_at"},
                    {"limit", 50}, {"sourceKinds", {"cli", "vscode", "exec", "appServer", "unknown"}}};
-    const json sessions = StartupRequest(server, 2, "thread/list", params, nullptr, error);
     std::vector<std::pair<std::string, std::string>> result;
-    for (const auto& thread : sessions.value("data", json::array())) {
-        std::string id = Str(thread, "id");
-        if (id.empty()) continue;
-        std::string name = Str(thread, "name");
-        if (name.empty()) name = OneLine(Str(thread, "preview"), 120);
-        if (name.empty()) name = "Untitled Codex session";
-        if (thread.contains("updatedAt") && thread["updatedAt"].is_number_integer())
-            name += " (" + FormatLocalTime(thread["updatedAt"].get<int64_t>()) + ")";
-        result.emplace_back(std::move(id), std::move(name));
+    std::set<std::string> ids, cursors;
+    for (int requestId = 2;; ++requestId) {
+        const json sessions = StartupRequest(server, requestId, "thread/list", params, nullptr, error);
+        if (!error.empty()) return {};
+        for (const auto& thread : sessions.value("data", json::array())) {
+            std::string id = Str(thread, "id");
+            if (id.empty() || !ids.insert(id).second) continue;
+            std::string name = Str(thread, "name");
+            if (name.empty()) name = OneLine(Str(thread, "preview"), 120);
+            if (name.empty()) name = "Untitled Codex session";
+            std::string workspace = Str(thread, "cwd");
+            if (!workspace.empty()) name += " — " + workspace;
+            if (thread.contains("updatedAt") && thread["updatedAt"].is_number_integer())
+                name += " (" + FormatLocalTime(thread["updatedAt"].get<int64_t>()) + ")";
+            result.emplace_back(std::move(id), std::move(name));
+        }
+        std::string cursor = Str(sessions, "nextCursor");
+        if (cursor.empty()) break;
+        if (!cursors.insert(cursor).second) {
+            error = "Codex returned the same session page twice.";
+            return {};
+        }
+        params["cursor"] = std::move(cursor);
     }
     return result;
 }

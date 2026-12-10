@@ -700,7 +700,8 @@ static void TestCodex(const std::string& root) {
         }));
         std::string error;
         auto sessions = ListCodexSessions(codex, root, error);
-        CHECK(error.empty() && sessions.size() == 1 && sessions[0].first == "earlier-thread");
+        CHECK(error.empty() && sessions.size() == 2 && sessions[0].first == "earlier-thread");
+        CHECK(sessions.size() == 2 && sessions[1].second.find("other-workspace") != std::string::npos);
 
         ConversationSettings settings;
         settings.codexSourceThread = "earlier-thread";

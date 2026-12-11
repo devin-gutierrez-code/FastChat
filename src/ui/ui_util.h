@@ -60,6 +60,11 @@ void LinkLabel(wxStaticText* text, wxWindow* control);
 // GTK: links every label with a mnemonic under `root` to the control after it,
 // as Windows does by itself (called when a window is shown). Elsewhere nothing.
 void LinkMnemonicLabels(wxWindow* root);
+// Mac: wxWidgets makes a button's mnemonic a Command shortcut ("Atta&ch" takes
+// Command+C), which beats the text and list under it. Drops the mnemonics that
+// would take the Mac's own shortcuts - Command A, C, V, X, Z (editing), H, Q, W -
+// from the buttons under `root` (called when a window is shown). Elsewhere nothing.
+void DropClashingButtonMnemonics(wxWindow* root);
 wxBoxSizer* LabeledRow(wxWindow* parent, const wxString& label, wxWindow* control, int proportion = 1);
 
 // Gives `frame` a status bar of `fields` fields. On the Mac wxWidgets draws its

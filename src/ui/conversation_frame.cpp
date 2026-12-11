@@ -112,6 +112,60 @@ std::string AgentSummary(const Message& m) {
     return m.providerData.at("fastchat").value("summary", std::string());
 }
 
+#ifdef __WXOSX__
+// The Mac shows the active window's menu bar, and a window with none gets the
+// main window's: its keys (Delete deletes the selected conversation, Command+I
+// imports) then act on the main window. So a conversation has its own, with an
+// Edit menu (whose Copy copies the selected message in the list) and the
+// window's keys, as on any Mac.
+wxMenuBar* MakeMacMenuBar() {
+    auto* file = new wxMenu();
+    file->Append(ID_ATTACH, "Attach &files...\tCtrl+Shift+F");
+    file->Append(ID_EXPORT, "&Export...\tCtrl+E");
+    file->AppendSeparator();
+    file->Append(ID_CLOSE, "&Close\tCtrl+W");
+    // Moved to the application menu by wxWidgets.
+    file->Append(wxID_ABOUT, "&About FastChat");
+    file->Append(wxID_PREFERENCES, "&Settings...\tCtrl+,");
+
+    auto* edit = new wxMenu();
+    edit->Append(wxID_UNDO);
+    edit->Append(wxID_REDO);
+    edit->AppendSeparator();
+    edit->Append(wxID_CUT);
+    edit->Append(wxID_COPY);
+    edit->Append(wxID_PASTE);
+    edit->Append(wxID_SELECTALL);
+    edit->AppendSeparator();
+    edit->Append(ID_COPY_LAST, "Copy the &last response\tCtrl+Shift+C");
+
+    auto* conv = new wxMenu();
+    conv->Append(ID_ACTIONS, "&Actions...");
+    conv->AppendSeparator();
+    conv->Append(ID_CHANGE_MODEL, "Change &model...\tCtrl+M");
+    conv->Append(ID_NEXT_EFFORT, "Next reasoning e&ffort\tCtrl+Shift+E");
+    conv->Append(ID_NEXT_MODE, "Next permission mo&de\tCtrl+Shift+M");
+    conv->Append(ID_CHAT_SETTINGS, "Conversation &settings...\tCtrl+Shift+,");
+    conv->AppendSeparator();
+    conv->Append(ID_REGENERATE, "&Regenerate the last response\tCtrl+R");
+    conv->Append(ID_COMPACT, "Com&pact the conversation\tCtrl+K");
+    conv->Append(ID_ACTIVITY, "Running &tools and agents...\tCtrl+T");
+    conv->AppendSeparator();
+    conv->Append(ID_SPEAK_LAST, "S&peak the last response\tCtrl+Shift+R");
+    conv->Append(ID_STOP_SPEECH, "Stop spea&king\tCtrl+Shift+S");
+    conv->AppendSeparator();
+    conv->Append(ID_RENAME, "Re&name...\tF2");
+    conv->Append(ID_INFO, "&Information...\tCtrl+I");
+    conv->Append(ID_ACCOUNT, "A&ccount and credits...\tCtrl+Shift+A");
+
+    auto* bar = new wxMenuBar();
+    bar->Append(file, "&File");
+    bar->Append(edit, "&Edit");
+    bar->Append(conv, "&Conversation");
+    return bar;
+}
+#endif
+
 }  // namespace
 
 ConversationFrame::ConversationFrame(MainFrame* main, const Conversation& conversation)
@@ -172,6 +226,9 @@ ConversationFrame::ConversationFrame(MainFrame* main, const Conversation& conver
         {wxACCEL_CTRL | wxACCEL_SHIFT, 'M', ID_NEXT_MODE},
     };
     SetAcceleratorTable(wxAcceleratorTable(static_cast<int>(sizeof(accel) / sizeof(accel[0])), accel));
+#ifdef __WXOSX__
+    SetMenuBar(MakeMacMenuBar());
+#endif
 
     Bind(wxEVT_MENU, &ConversationFrame::OnCommand, this);
     Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { Send(); }, ID_SEND);
@@ -1539,6 +1596,21 @@ void ConversationFrame::OnCommand(wxCommandEvent& e) {
         }
         case ID_CLOSE: Close(); break;
         case ID_ATTACH: ChooseAttachments(); break;
+        case ID_ACTIONS: ShowActions(); break;
+        // The Mac menu bar's (MakeMacMenuBar). Copy reaches here only when the
+        // focus is not in a text, which copies by itself: copy the selected message.
+        case wxID_COPY:
+            if (wxWindow::FindFocus() == m_list && index >= 0) CopyMessage(index);
+            else e.Skip();
+            break;
+        case wxID_PREFERENCES:
+            if (ShowSettingsDialog(this)) SettingsChanged();
+            break;
+        case wxID_ABOUT:
+        case wxID_EXIT:
+            // The main window's, as when its menu bar was the one shown.
+            if (m_main) wxPostEvent(m_main, wxCommandEvent(wxEVT_MENU, e.GetId()));
+            break;
         case ID_NEXT_EFFORT: NextEffort(); break;
         case ID_NEXT_MODE: NextPermission(); break;
         case ID_FOCUS_LIST:

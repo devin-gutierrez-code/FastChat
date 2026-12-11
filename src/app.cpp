@@ -141,6 +141,12 @@ public:
             if (auto* top = wxDynamicCast(event.GetEventObject(), wxTopLevelWindow)) LinkMnemonicLabels(top);
         }
 #endif
+#ifdef __WXOSX__
+        // Buttons' mnemonics are Command shortcuts here: none that take Copy, Paste...
+        if (event.GetEventType() == wxEVT_SHOW && static_cast<wxShowEvent&>(event).IsShown()) {
+            if (auto* top = wxDynamicCast(event.GetEventObject(), wxTopLevelWindow)) DropClashingButtonMnemonics(top);
+        }
+#endif
         if (event.GetEventType() == wxEVT_KEY_DOWN && AppSettings().speech.ctrlStops) {
             int key = static_cast<wxKeyEvent&>(event).GetKeyCode();
 #ifdef __APPLE__

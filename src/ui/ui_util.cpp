@@ -118,6 +118,47 @@ void LinkMnemonicLabels(wxWindow* root) {
 #endif
 }
 
+#ifdef __WXOSX__
+// `label` without the mnemonic on a letter the Mac keeps for its own shortcuts
+// (unchanged if it has none, or another one).
+static wxString WithoutClashingMnemonic(const wxString& label) {
+    static const wxString kMacKeys = "acvxzhqw";
+    // The mnemonic: the first '&' not doubled ("&&" is a literal ampersand).
+    size_t amp = wxString::npos;
+    for (size_t i = 0; i + 1 < label.size(); i++) {
+        if (label[i] != '&') continue;
+        if (label[i + 1] == '&') {
+            i++;
+            continue;
+        }
+        amp = i;
+        break;
+    }
+    if (amp == wxString::npos) return label;
+    auto clashes = [&](size_t at) { return at < label.size() && kMacKeys.Find(wxString(label[at]).Lower()) != wxNOT_FOUND; };
+    // wxWidgets takes the key from the shown text's offset into the whole label,
+    // which differs when a "&&" comes first: check that letter too.
+    int shown = wxControl::FindAccelIndex(label);
+    if (!clashes(amp + 1) && !(shown != wxNOT_FOUND && clashes(static_cast<size_t>(shown) + 1))) return label;
+    return label.substr(0, amp) + label.substr(amp + 1);
+}
+#endif
+
+void DropClashingButtonMnemonics(wxWindow* root) {
+#ifdef __WXOSX__
+    for (wxWindow* child : root->GetChildren()) {
+        if (auto* button = wxDynamicCast(child, wxButton)) {
+            wxString label = button->GetLabel();
+            wxString fixed = WithoutClashingMnemonic(label);
+            if (fixed != label) button->SetLabel(fixed);
+        }
+        DropClashingButtonMnemonics(child);
+    }
+#else
+    (void)root;
+#endif
+}
+
 wxBoxSizer* LabeledRow(wxWindow* parent, const wxString& label, wxWindow* control, int proportion) {
     auto* row = new wxBoxSizer(wxHORIZONTAL);
     auto* text = new wxStaticText(parent, wxID_ANY, label);

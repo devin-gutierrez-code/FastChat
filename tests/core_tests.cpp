@@ -11,6 +11,7 @@
 #include "core/database.h"
 #include "core/platform.h"
 #include "core/providers/provider.h"
+#include "core/providers/chatgpt_auth.h"
 #include "core/settings.h"
 #include "core/speech.h"
 #include "core/notify.h"
@@ -2433,6 +2434,44 @@ static void TestBasiliskImport(const std::string& dir) {
     }
 }
 
+#ifdef _WIN32
+static void TestChatGPTPlan() {
+    ProviderConfig config;
+    config.id = NewId();
+    config.kind = "chatgpt";
+    config.baseUrl = "https://example.invalid";
+    config.apiKey = "unused-api-key";
+    auto provider = CreateProvider(config);
+    CHECK(!provider->IsAgent());
+    CHECK(!provider->GetAccountInfo(nullptr).ok);
+    std::string error;
+    std::vector<ModelInfo> models;
+    CHECK(!provider->ListModels(models, error, nullptr));
+    CHECK(error.find("Sign in") != std::string::npos);
+    const auto result = provider->Chat(ChatRequest{}, StreamCallbacks{}, nullptr);
+    CHECK(!result.ok && result.error.find("Sign in") != std::string::npos);
+    CHECK(EffortLevelsFor("chatgpt", "gpt-6.1", nullptr).empty());
+    ModelInfo model;
+    model.effortLevels = {"low", "high"};
+    CHECK(EffortLevelsFor("chatgpt", "gpt-6.1", &model) == model.effortLevels);
+
+    std::string authorize;
+    error.clear();
+    CHECK(!SignInChatGPT(config.id, [&](const std::string& url) {
+        authorize = url;
+        return false;
+    }, nullptr, error));
+    CHECK(StartsWith(authorize, "https://auth.openai.com/api/accounts/authorize?"));
+    CHECK(authorize.find("client_id=dynamic_agent_client") != std::string::npos);
+    CHECK(authorize.find("code_challenge_method=S256") != std::string::npos);
+    CHECK(authorize.find("chatgpt.tokens.use.direct") != std::string::npos);
+    std::string encryptedHost;
+    CHECK(ReadFileText(JoinPath(GetDataDir(), "chatgpt-host.dat"), encryptedHost));
+    CHECK(StartsWith(encryptedHost, "dpapi:"));
+    CHECK(!provider->GetAccountInfo(nullptr).ok);
+}
+#endif
+
 int main(int argc, char** argv) {
     std::string dir = PathToUtf8(fs::temp_directory_path() / ("fastchat-test-" + NewId().substr(0, 8)));
     fs::create_directories(PathFromUtf8(dir));
@@ -2448,6 +2487,15 @@ int main(int argc, char** argv) {
     setenv("FREEBUFF_CONFIG_DIR", JoinPath(dir, "freebuff").c_str(), 1);
 #endif
 
+#ifdef _WIN32
+    TestChatGPTPlan();
+    if (argc == 2 && std::string_view(argv[1]) == "--chatgpt") {
+        std::error_code ec;
+        fs::remove_all(PathFromUtf8(dir), ec);
+        std::cout << g_checks << " checks, " << g_failures << " failed\n";
+        return g_failures ? 1 : 0;
+    }
+#endif
     if (argc == 2 && std::string_view(argv[1]) == "--codex") {
         std::string root = JoinPath(dir, "project");
         fs::create_directories(PathFromUtf8(root));

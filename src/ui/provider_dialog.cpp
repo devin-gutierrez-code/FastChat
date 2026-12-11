@@ -4,6 +4,7 @@
 #include "ui/ui_util.h"
 #include "core/chat_engine.h"
 #include "core/platform.h"
+#include "core/providers/chatgpt_auth.h"
 #include "core/providers/provider.h"
 #include "core/util.h"
 
@@ -20,7 +21,7 @@ public:
     ProviderDialog(wxWindow* parent, ProviderConfig& config, bool adding)
         : wxDialog(parent, wxID_ANY, adding ? "Add provider" : "Edit provider", wxDefaultPosition, wxSize(640, -1),
                    wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
-          m_config(config) {
+          m_config(config), m_adding(adding) {
         auto* s = new wxBoxSizer(wxVERTICAL);
 
         m_kind = new wxChoice(this, wxID_ANY);
@@ -55,6 +56,16 @@ public:
         s->Add(m_showKey, 0, wxLEFT | wxRIGHT, 6);
         m_link = new wxHyperlinkCtrl(this, wxID_ANY, "Get a key", "https://example.com");
         s->Add(m_link, 0, wxALL, 6);
+        m_chatgptStatus = new wxStaticText(this, wxID_ANY, "");
+        s->Add(m_chatgptStatus, 0, wxEXPAND | wxALL, 6);
+        auto* accountRow = new wxBoxSizer(wxHORIZONTAL);
+        m_signIn = new wxButton(this, wxID_ANY, "Continue with ChatGPT");
+        m_signOut = new wxButton(this, wxID_ANY, "Sign &out");
+        accountRow->Add(m_signIn, 0, wxRIGHT, 8);
+        accountRow->Add(m_signOut);
+        s->Add(accountRow, 0, wxALL, 6);
+        m_signIn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { UpdateChatGPTSignIn(true); });
+        m_signOut->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { UpdateChatGPTSignIn(false); });
 
         m_adminLabel = new wxStaticText(this, wxID_ANY, "A&dmin key:");
         m_admin = new wxTextCtrl(this, wxID_ANY, U(config.adminKey), wxDefaultPosition, wxDefaultSize, wxTE_PASSWORD);
@@ -159,9 +170,24 @@ private:
         if (k.style == ApiStyle::Freebuff) m_keyLabel->SetLabel("API &key (not used; Freebuff uses its own login):");
         else if (agent) m_keyLabel->SetLabel("API &key (optional; empty uses your login):");
         else m_keyLabel->SetLabel(k.needsApiKey ? "API &key:" : "API &key (if the server needs one):");
-        bool hasLink = k.keyPageUrl && *k.keyPageUrl;
+        const bool chatgpt = std::string(k.key) == "chatgpt";
+        m_keyLabel->Show(!chatgpt);
+        m_key->Show(!chatgpt && !m_showKey->GetValue());
+        m_keyPlain->Show(!chatgpt && m_showKey->GetValue());
+        m_showKey->Show(!chatgpt);
+        m_urlLabel->Show(!chatgpt);
+        m_url->Show(!chatgpt);
+        m_chatgptStatus->Show(chatgpt);
+        m_signIn->Show(chatgpt && !m_adding);
+        m_signOut->Show(chatgpt && !m_adding);
+        if (chatgpt) RefreshChatGPTStatus();
+        else m_test->Enable();
+        bool hasLink = chatgpt || (k.keyPageUrl && *k.keyPageUrl);
         m_link->Show(hasLink);
-        if (hasLink) {
+        if (chatgpt) {
+            m_link->SetURL(ChatGPTUsageUrl);
+            m_link->SetLabel("Manage ChatGPT usage");
+        } else if (hasLink) {
             m_link->SetURL(k.keyPageUrl);
             // Coding agents have no key here: the link is where to install them.
             m_link->SetLabel(agent ? wxString("Install ") + U(k.displayName) + ": " + k.keyPageUrl
@@ -174,6 +200,63 @@ private:
         SetSize(wxSize(640, -1));
     }
 
+    void RefreshChatGPTStatus() {
+        const auto account = ChatGPTAccount(m_config.id);
+        wxString status = m_adding ? "Save this provider, then edit it to sign in." : "Signed out";
+        if (account.ok) {
+            status = "Using ChatGPT plan";
+            for (const auto& [label, value] : account.lines) {
+                if (label == "Account") status += " (" + U(value) + ")";
+            }
+        }
+        m_chatgptStatus->SetLabel(status);
+        m_signIn->Enable(!m_adding);
+        m_signOut->Enable(account.ok);
+        m_test->Enable(account.ok);
+    }
+
+    void UpdateChatGPTSignIn(bool signIn) {
+        m_signIn->Disable();
+        m_signOut->Disable();
+        m_test->Disable();
+        m_chatgptStatus->SetLabel(signIn ? "Complete sign-in in your browser..." : "Signing out...");
+        m_testResult->SetLabel("");
+        Layout();
+        const auto id = m_config.id;
+        auto cancel = m_cancel;
+        RunInBackground<std::string>(
+            this,
+            [id, cancel, signIn]() {
+                std::string error;
+                if (signIn) SignInChatGPT(id, OpenChatGPTBrowser, cancel.get(), error);
+                else SignOutChatGPT(id, cancel.get(), error);
+                auto account = ChatGPTAccount(id);
+                AppProviderCache().SetAccount(id, account);
+                AppProviderCache().SetModels(id, {});
+                if (signIn && error.empty() && account.ok) {
+                    ProviderConfig config;
+                    config.id = id;
+                    config.kind = "chatgpt";
+                    std::vector<ModelInfo> models;
+                    if (CreateProvider(config)->ListModels(models, error, cancel.get())) {
+                        AppProviderCache().SetModels(id, models);
+                    }
+                }
+                return error;
+            },
+            [this](const std::string& error) {
+                RefreshChatGPTStatus();
+                if (!error.empty()) {
+                    m_testResult->SetLabel(U(error));
+                    m_testResult->Wrap(450);
+                }
+                Layout();
+                Fit();
+                SetSize(wxSize(640, -1));
+                m_signIn->SetFocus();
+            });
+    }
+
     ProviderConfig Current() const {
         ProviderConfig c = m_config;
         c.kind = Kind().key;
@@ -181,6 +264,10 @@ private:
         c.apiKey = Trim(S(m_showKey->GetValue() ? m_keyPlain->GetValue() : m_key->GetValue()));
         c.adminKey = Kind().hasAdminKey ? Trim(S(m_admin->GetValue())) : std::string();
         c.baseUrl = Trim(S(m_url->GetValue()));
+        if (c.kind == "chatgpt") {
+            c.apiKey.clear();
+            c.baseUrl.clear();
+        }
         c.defaultModel = Trim(S(m_model->GetValue()));
         c.enabled = m_enabled->GetValue();
         if (Kind().style == ApiStyle::Codex) c.extra["network"] = m_network->GetValue();
@@ -255,6 +342,7 @@ private:
     }
 
     ProviderConfig& m_config;
+    bool m_adding;
     std::vector<std::string> m_kindKeys;
     wxChoice* m_kind;
     wxStaticText* m_description;
@@ -264,6 +352,9 @@ private:
     wxTextCtrl* m_keyPlain;
     wxCheckBox* m_showKey;
     wxHyperlinkCtrl* m_link;
+    wxStaticText* m_chatgptStatus;
+    wxButton* m_signIn;
+    wxButton* m_signOut;
     wxStaticText* m_adminLabel;
     wxTextCtrl* m_admin;
     wxStaticText* m_urlLabel;
@@ -287,7 +378,7 @@ std::string FormatAccount(const ProviderConfig& config, const AccountInfo& info)
     if (!limits.empty()) {
         text += "\nRate limits, as of the last response (" + FormatRelativeTime(when) + "):\n";
         for (const auto& [name, value] : limits) text += name + ": " + value + "\n";
-    } else {
+    } else if (config.kind != "chatgpt") {
         text += "\nRate limits appear here after a response from this provider.\n";
     }
 
@@ -323,5 +414,7 @@ void ShowAccountInfo(wxWindow* parent, const ProviderConfig& config) {
     }
     worker.join();
     AppProviderCache().SetAccount(config.id, result);
-    ShowTextDialog(parent, "Account: " + U(config.name), U(FormatAccount(config, result)));
+    const bool chatgpt = config.kind == "chatgpt";
+    ShowTextDialog(parent, "Account: " + U(config.name), U(FormatAccount(config, result)),
+                   chatgpt ? "Manage ChatGPT usage" : "", chatgpt ? ChatGPTUsageUrl : "");
 }

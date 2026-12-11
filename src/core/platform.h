@@ -47,6 +47,7 @@ struct HttpRequest {
     // Longest wait for the next bytes once connected. Reasoning models can sit
     // silent for minutes before the first token.
     unsigned receiveTimeoutMs = 600000;
+    bool followRedirects = true;
 };
 
 struct HttpResponse {

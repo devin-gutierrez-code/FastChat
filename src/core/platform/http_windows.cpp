@@ -156,6 +156,15 @@ HttpResponse HttpSend(const HttpRequest& request) {
         return response;
     }
 
+    if (!request.followRedirects) {
+        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        if (!WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy))) {
+            response.error = ErrorText(GetLastError());
+            WinHttpCloseHandle(hRequest);
+            return response;
+        }
+    }
+
     std::wstring headers;
     for (const auto& [name, value] : request.headers) {
         headers += Utf8ToWide(name) + L": " + Utf8ToWide(value) + L"\r\n";

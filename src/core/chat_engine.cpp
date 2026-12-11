@@ -465,7 +465,7 @@ void ChatRunner::RunTurn(ChatTurn turn) {
         reply.providerId = turn.provider.id;
         reply.model = result.model.empty() ? turn.request.model : result.model;
         reply.usage = result.usage;
-        ApplyPricing(modelInfo, reply.usage);
+        if (turn.provider.kind != "chatgpt") ApplyPricing(modelInfo, reply.usage);
         reply.durationMs = elapsed.count();
         reply.stopReason = result.cancelled ? "cancelled" : result.stopReason;
         reply.providerData = result.providerData;

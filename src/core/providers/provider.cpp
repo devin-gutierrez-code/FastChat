@@ -93,6 +93,10 @@ const std::vector<ProviderKindInfo>& ProviderKinds() {
         {"openai", "OpenAI", ApiStyle::OpenAI, "https://api.openai.com/v1", true, true,
          "Admin key (optional, for spend this month)", "https://platform.openai.com/api-keys", "",
          "GPT models from OpenAI."},
+#ifdef _WIN32
+        {"chatgpt", "ChatGPT plan", ApiStyle::OpenAI, "https://api.openai.com/v1", false, false, "", "", "",
+         "Sign in with ChatGPT to use an eligible subscription."},
+#endif
         {"anthropic", "Anthropic (Claude)", ApiStyle::Anthropic, "https://api.anthropic.com/v1", true, true,
          "Admin key (optional, for spend this month)", "https://platform.claude.com/settings/keys", "claude-opus-5-5",
          "Claude models from Anthropic."},
@@ -143,6 +147,7 @@ bool CodexNetworkAccess(const ProviderConfig& config) {
 }
 
 std::vector<std::string> EffortLevelsFor(const std::string& providerKind, const std::string& model, const ModelInfo* info) {
+    if (providerKind == "chatgpt") return info ? info->effortLevels : std::vector<std::string>{};
     const ProviderKindInfo* kind = FindProviderKind(providerKind);
     ApiStyle style = kind ? kind->style : ApiStyle::OpenAI;
     std::string id = ToLower(model);
@@ -339,6 +344,7 @@ std::string Provider::DefaultModel() const {
 }
 
 std::string Provider::BaseUrl() const {
+    if (m_config.kind == "chatgpt") return "https://api.openai.com/v1";
     std::string url = m_config.baseUrl.empty() ? m_kind->defaultBaseUrl : m_config.baseUrl;
     while (!url.empty() && url.back() == '/') url.pop_back();
     return url;
@@ -351,9 +357,10 @@ HttpResponse Provider::Send(const std::string& method, const std::string& url,
     request.method = method;
     request.url = url;
     request.headers = std::move(headers);
+    request.followRedirects = m_config.kind != "chatgpt";
     if (!body.empty()) request.headers.emplace_back("Content-Type", "application/json");
     // Extra headers configured for this provider ({"headers": {"Name": "value"}}).
-    if (auto it = m_config.extra.find("headers"); it != m_config.extra.end() && it->is_object()) {
+    if (auto it = m_config.extra.find("headers"); request.followRedirects && it != m_config.extra.end() && it->is_object()) {
         for (auto& [name, value] : it->items()) {
             if (value.is_string()) request.headers.emplace_back(name, value.get<std::string>());
         }

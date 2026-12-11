@@ -15,7 +15,8 @@ struct PlanDecision;
 
 // Read-only text in a multiline box, for reading a message line by line,
 // account details, conversation information.
-void ShowTextDialog(wxWindow* parent, const wxString& title, const wxString& text);
+void ShowTextDialog(wxWindow* parent, const wxString& title, const wxString& text,
+                    const wxString& linkLabel = {}, const wxString& linkUrl = {});
 
 // Choose a provider and model. `allowDefault` adds "Use the default" (both
 // results empty). Returns false if cancelled.

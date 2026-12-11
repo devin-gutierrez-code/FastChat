@@ -3,6 +3,7 @@
 // Responses API (further down).
 
 #include "core/providers/provider_impl.h"
+#include "core/providers/chatgpt_auth.h"
 #include "core/sse.h"
 #include "core/util.h"
 
@@ -149,7 +150,7 @@ void MergeReasoningDetail(json& details, const json& piece) {
 
 ChatResult OpenAIProvider::Chat(const ChatRequest& request, const StreamCallbacks& callbacks,
                                 const std::atomic<bool>* cancel) {
-    if (IsKind("openai")) return ChatResponses(request, callbacks, cancel);
+    if (IsKind("openai") || IsKind("chatgpt")) return ChatResponses(request, callbacks, cancel);
     ChatResult result;
     json body = {{"model", request.model}, {"messages", BuildMessages(request)}, {"stream", request.stream}};
     if (request.stream && !IsKind("mistral")) body["stream_options"] = {{"include_usage", true}};
@@ -314,6 +315,7 @@ static bool OpenAIReasons(const std::string& model) {
 }
 
 json OpenAIProvider::BuildResponsesInput(const ChatRequest& request) const {
+    const bool chatgpt = IsKind("chatgpt");
     json input = json::array();
     json pendingImages = json::array();
     auto flushImages = [&]() {
@@ -332,7 +334,7 @@ json OpenAIProvider::BuildResponsesInput(const ChatRequest& request) const {
         if (m.role != Role::Tool) flushImages();
         switch (m.role) {
             case Role::System:
-                input.push_back({{"role", "system"}, {"content", m.content}});
+                input.push_back({{"role", chatgpt ? "developer" : "system"}, {"content", m.content}});
                 break;
             case Role::User:
                 if (m.images.empty()) {
@@ -346,7 +348,7 @@ json OpenAIProvider::BuildResponsesInput(const ChatRequest& request) const {
             case Role::Assistant: {
                 // Its reasoning first (only to the model that wrote it), then its text and calls.
                 if (m.model == request.model) {
-                    if (auto pd = m.providerData.find("openai"); pd != m.providerData.end() && pd->is_object()) {
+                    if (auto pd = m.providerData.find(chatgpt ? "chatgpt" : "openai"); pd != m.providerData.end() && pd->is_object()) {
                         if (auto r = pd->find("reasoning"); r != pd->end() && r->is_array()) {
                             for (const auto& item : *r) input.push_back(item);
                         }
@@ -358,6 +360,7 @@ json OpenAIProvider::BuildResponsesInput(const ChatRequest& request) const {
                                      {"call_id", c.id},
                                      {"name", c.name},
                                      {"arguments", c.arguments.empty() ? "{}" : c.arguments}});
+                    if (chatgpt) input.back()["namespace"] = "fastchat";
                 }
                 break;
             }
@@ -373,7 +376,20 @@ json OpenAIProvider::BuildResponsesInput(const ChatRequest& request) const {
 
 ChatResult OpenAIProvider::ChatResponses(const ChatRequest& request, const StreamCallbacks& callbacks,
                                          const std::atomic<bool>* cancel) {
-    json body = {{"model", request.model}, {"input", BuildResponsesInput(request)}, {"stream", request.stream}, {"store", false}};
+    const bool chatgpt = IsKind("chatgpt");
+    const bool stream = chatgpt || request.stream;
+    auto headers = AuthHeaders();
+    if (chatgpt) {
+        ChatResult failed;
+        auto token = ChatGPTAccessToken(m_config.id, cancel, failed.error);
+        if (token.empty()) {
+            failed.cancelled = cancel && cancel->load();
+            return failed;
+        }
+        headers = {{"Authorization", "Bearer " + token}};
+    }
+    headers.emplace_back("Accept", stream ? "text/event-stream" : "application/json");
+    json body = {{"model", request.model}, {"input", BuildResponsesInput(request)}, {"stream", stream}, {"store", false}};
     if (!request.systemPrompt.empty()) body["instructions"] = request.systemPrompt;
     if (!request.tools.empty()) {
         json tools = json::array();
@@ -382,12 +398,15 @@ ChatResult OpenAIProvider::ChatResponses(const ChatRequest& request, const Strea
             tools.push_back({{"type", "function"}, {"name", t.name}, {"description", t.description}, {"parameters", t.parameters},
                              {"strict", false}});
         }
-        body["tools"] = tools;
+        if (chatgpt) {
+            body["tools"] = json::array({{{"type", "namespace"}, {"name", "fastchat"},
+                                          {"description", "FastChat tools"}, {"tools", tools}}});
+        } else body["tools"] = tools;
     }
-    if (request.temperature) body["temperature"] = *request.temperature;
-    if (request.maxTokens > 0) body["max_output_tokens"] = request.maxTokens;
+    if (!chatgpt && request.temperature) body["temperature"] = *request.temperature;
+    if (!chatgpt && request.maxTokens > 0) body["max_output_tokens"] = request.maxTokens;
     bool effortChosen = !request.reasoningEffort.empty();
-    if (effortChosen || OpenAIReasons(request.model)) {
+    if (effortChosen || (!chatgpt && OpenAIReasons(request.model))) {
         json reasoning = {{"summary", "auto"}};
         if (effortChosen) reasoning["effort"] = request.reasoningEffort == "max" ? "xhigh" : request.reasoningEffort;
         body["reasoning"] = reasoning;
@@ -405,6 +424,7 @@ ChatResult OpenAIProvider::ChatResponses(const ChatRequest& request, const Strea
         json reasoningItems = json::array();
         std::string streamError;
         std::string status, incompleteReason;
+        bool completed = false;
 
         auto readUsage = [&](const json& u) {
             if (!u.is_object()) return;
@@ -500,6 +520,7 @@ ChatResult OpenAIProvider::ChatResponses(const ChatRequest& request, const Strea
                 itemDone(ev.value("item", json::object()), index, true);
             } else if (type == "response.created" || type == "response.in_progress" || type == "response.completed" ||
                        type == "response.incomplete" || type == "response.failed") {
+                completed = completed || type == "response.completed";
                 readResponse(ev.value("response", json::object()), true);
             } else if (type == "error") {
                 streamError = ev.value("message", JsonDump(ev));
@@ -507,11 +528,9 @@ ChatResult OpenAIProvider::ChatResponses(const ChatRequest& request, const Strea
             return true;
         });
 
-        auto headers = AuthHeaders();
-        headers.emplace_back("Accept", request.stream ? "text/event-stream" : "application/json");
         std::string url = BaseUrl() + "/responses";
         HttpResponse response = Send("POST", url, headers, JsonDump(body), cancel,
-                                     request.stream ? std::function<bool(const char*, size_t)>(
+                                     stream ? std::function<bool(const char*, size_t)>(
                                                           [&](const char* d, size_t n) { return sse.Feed(d, n); })
                                                     : nullptr);
         result.httpStatus = response.status;
@@ -536,17 +555,27 @@ ChatResult OpenAIProvider::ChatResponses(const ChatRequest& request, const Strea
                 }
             }
             SetHttpError(result, response, url);
+            if (chatgpt && why.find("subscription_sharing_usage_") != std::string::npos) {
+                result.error += "\nManage ChatGPT usage: " + std::string(ChatGPTUsageUrl);
+            } else if (chatgpt && response.status == 401) {
+                result.error = "ChatGPT authorization was rejected. Sign in again in Settings > Providers.";
+            }
             return result;
         }
-        if (request.stream) sse.Finish();
+        if (chatgpt && result.cancelled) return result;
+        if (stream) sse.Finish();
         else readResponse(ParseJsonOrEmpty(response.body), false);
+        if (chatgpt && !completed && streamError.empty()) {
+            streamError = incompleteReason.empty() ? "ChatGPT did not complete the response"
+                                                  : "ChatGPT ended the response: " + incompleteReason;
+        }
 
         for (auto& [index, c] : calls) {
             if (c.name.empty()) continue;
             if (c.id.empty()) c.id = "call_" + NewId().substr(0, 24);
             result.toolCalls.push_back({c.id, c.name, c.arguments});
         }
-        if (!reasoningItems.empty()) result.providerData["openai"] = {{"reasoning", reasoningItems}};
+        if (!reasoningItems.empty()) result.providerData[chatgpt ? "chatgpt" : "openai"] = {{"reasoning", reasoningItems}};
         if (status == "incomplete" && (incompleteReason == "max_output_tokens" || incompleteReason.empty())) result.stopReason = "length";
         else result.stopReason = result.toolCalls.empty() ? "stop" : "tool_calls";
         if (!streamError.empty() || status == "failed") {
@@ -582,16 +611,25 @@ double PerMillion(const json& v) {
 
 bool OpenAIProvider::ListModels(std::vector<ModelInfo>& out, std::string& error, const std::atomic<bool>* cancel) {
     std::string url = BaseUrl() + "/models";
-    HttpResponse response = Send("GET", url, AuthHeaders(), std::string(), cancel);
+    const bool chatgpt = IsKind("chatgpt");
+    auto headers = AuthHeaders();
+    if (chatgpt) {
+        auto token = ChatGPTAccessToken(m_config.id, cancel, error);
+        if (token.empty()) return false;
+        headers = {{"Authorization", "Bearer " + token}};
+    }
+    HttpResponse response = Send("GET", url, headers, std::string(), cancel);
     if (!response.Ok()) {
-        error = ErrorFromResponse(response);
+        error = chatgpt && response.status == 401
+              ? "ChatGPT authorization was rejected. Sign in again in Settings > Providers."
+              : ErrorFromResponse(response);
         return false;
     }
     json root = ParseJsonOrEmpty(response.body);
     const json* data = nullptr;
     if (root.is_object()) {
-        if (auto d = root.find("data"); d != root.end() && d->is_array()) data = &*d;
-    } else if (root.is_array()) {
+        if (auto d = root.find(chatgpt ? "models" : "data"); d != root.end() && d->is_array()) data = &*d;
+    } else if (!chatgpt && root.is_array()) {
         data = &root;
     }
     if (!data) {
@@ -602,6 +640,26 @@ bool OpenAIProvider::ListModels(std::vector<ModelInfo>& out, std::string& error,
     for (const auto& m : *data) {
         if (!m.is_object()) continue;
         ModelInfo info;
+        if (chatgpt) {
+            if (m.value("visibility", std::string()) != "list") continue;
+            info.id = m.value("slug", std::string());
+            if (info.id.empty()) continue;
+            info.name = m.value("display_name", info.id);
+            info.description = m.value("description", std::string());
+            info.contextLength = m.value("context_window", int64_t{0});
+            for (const auto& level : m.value("supported_reasoning_levels", json::array())) {
+                std::string effort;
+                if (level.is_object()) effort = level.value("effort", std::string());
+                else if (level.is_string()) effort = level.get<std::string>();
+                if (!effort.empty()) info.effortLevels.push_back(effort);
+            }
+            info.reasoning = !info.effortLevels.empty();
+            for (const auto& modality : m.value("input_modalities", json::array())) {
+                if (modality == "image") info.vision = true;
+            }
+            out.push_back(std::move(info));
+            continue;
+        }
         info.id = m.value("id", std::string());
         if (info.id.empty()) continue;
         info.name = m.value("name", info.id);
@@ -795,6 +853,7 @@ void OpenAIProvider::AccountDeepSeek(AccountInfo& info, const std::atomic<bool>*
 }
 
 AccountInfo OpenAIProvider::GetAccountInfo(const std::atomic<bool>* cancel) {
+    if (IsKind("chatgpt")) return ChatGPTAccount(m_config.id);
     AccountInfo info;
     info.fetchedAt = NowSeconds();
     if (IsKind("openrouter")) AccountOpenRouter(info, cancel);

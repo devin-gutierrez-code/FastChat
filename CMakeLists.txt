@@ -182,6 +182,7 @@ endif()
 
 # The core: everything but the windows (providers, storage, speech, sounds).
 set(FASTCHAT_CORE_SOURCES
+    src/core/providers/chatgpt_auth.cpp
     src/core/util.cpp
     src/core/terminal_screen.cpp
     src/core/sse.cpp
@@ -289,7 +290,7 @@ if(MSVC)
 endif()
 if(WIN32)
     target_link_libraries(fastchat_core PUBLIC winhttp crypt32 ole32 oleaut32 uuid sapi shlwapi shell32 user32 advapi32
-        gdi32 dwmapi windowscodecs uiautomationcore)
+        gdi32 dwmapi windowscodecs uiautomationcore bcrypt ws2_32)
 else()
     find_package(CURL REQUIRED)
     find_package(Threads REQUIRED)

@@ -154,7 +154,7 @@ HttpResponse HttpSend(const HttpRequest& request) {
 
     lc::curl_easy_setopt(curl, CURLOPT_URL, request.url.c_str());
     lc::curl_easy_setopt(curl, CURLOPT_USERAGENT, UserAgent().c_str());
-    lc::curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    lc::curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, request.followRedirects ? 1L : 0L);
     lc::curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
     lc::curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     lc::curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");

@@ -18,6 +18,17 @@ Cloud, DeepSeek, Groq, Mistral, xAI, and OpenAI-compatible servers. **Account an
 credits** (Ctrl+Shift+A) shows the usage or balance your provider reports. The
 conversation status bar shows context size, tokens, and cost when available.
 
+### Use your ChatGPT plan on Windows
+
+In **Settings > Providers**, add **ChatGPT plan**, then edit the provider and
+choose **Continue with ChatGPT**. Finish signing in in your browser. The model
+picker will show the models available to that account. This uses
+[OpenAI's ChatGPT plan sharing preview](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
+
+Add a named **ChatGPT plan** provider for each account or workspace and choose
+the provider in the model picker to switch between them. Edit the provider to
+sign out or open **Manage ChatGPT usage**.
+
 ## Coding agents
 
 Coding agents run locally with their own tools and sign-in. FastChat keeps the
